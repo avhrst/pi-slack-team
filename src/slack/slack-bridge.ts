@@ -25,9 +25,11 @@ import {
   type IncomingSlackMessage,
 } from "../routing/chat-key.js";
 import { chunkSlackText } from "./chunk-text.js";
+import { commandPreview } from "./command-preview.js";
 import { definiteSlackRejection, SlackDeliveryQueue } from "./console-reporter.js";
 import { SlackConnectionMonitor } from "./connection-monitor.js";
 import { SlackLiveThreadReporter } from "./live-thread-reporter.js";
+import { SlackFinalOutbox } from "./final-outbox.js";
 import { downloadSlackFiles } from "./file-download.js";
 import {
   parseAppMentionEvent,
@@ -60,6 +62,7 @@ export class SlackBridge {
   readonly #botToken: string;
   readonly #uiBroker = new SlackUiBroker();
   readonly #deliveryQueue = new SlackDeliveryQueue();
+  readonly #finalOutbox: SlackFinalOutbox | undefined;
   readonly #liveReporters = new Set<SlackLiveThreadReporter>();
   readonly #activeWorkThreads = new Map<string, { thread: SlackWorkThread; reporter: SlackLiveThreadReporter }>();
   readonly #delegatedTurns = new Map<string, number>();
@@ -113,6 +116,9 @@ export class SlackBridge {
       });
     });
     this.#registerListeners();
+    this.#finalOutbox = registry ? new SlackFinalOutbox(registry, this.#progressClient, this.#deliveryQueue, (id) => {
+      this.#logger.warn("slack_final_delivery_pending", { agentId: config.agentId, id });
+    }, `${config.slack.teamId}:${config.slack.appId}`, () => this.#botUserId) : undefined;
     if (registry) this.delegations = new SlackDelegationPublisher(registry, this.#deliveryQueue, (channel, thread) => ({
       post: async text => {
         const result = await this.#progressClient.chat.postMessage({ channel, thread_ts: thread, text, unfurl_links: false, unfurl_media: false });
@@ -146,6 +152,7 @@ export class SlackBridge {
       teamId: identity.team_id,
       botUserId: identity.user_id,
     });
+    this.#finalOutbox?.start();
     await this.delegations?.recover();
   }
 
@@ -153,6 +160,7 @@ export class SlackBridge {
     this.#connectionMonitor.stop();
     this.#uiBroker.cancelAll();
     this.#deliveryQueue.close();
+    await this.#finalOutbox?.close();
     await this.delegations?.close();
     await Promise.allSettled([...this.#liveReporters].map((reporter) => reporter.close()));
     await this.#app.stop();
@@ -324,6 +332,8 @@ export class SlackBridge {
         live = new SlackLiveThreadReporter({
           client: this.#progressClient, queue: this.#deliveryQueue, message, threadTs,
           nativeStreaming: Boolean(workThread) && !delegatedRequest, onError: reportError,
+          ...(this.#finalOutbox ? { stageFinal: (parts: string[]) =>
+            this.#finalOutbox!.stage(`turn:${message.eventId}`, message.channelId, threadTs, parts) } : {}),
         });
         this.#liveReporters.add(live);
       }
@@ -332,13 +342,20 @@ export class SlackBridge {
     let finalized = false;
     const finishResponse = async (result: PiTurnResult): Promise<void> => {
       finalized = true;
-      const childDelivery = !result.runId || await this.delegations?.finishParent(result.runId).catch((error: unknown) => {
+      const childResult = result.runId ? this.delegations?.finishParent(result.runId).catch((error: unknown) => {
         reportError(error);
         return false;
-      }) !== false;
+      }) : undefined;
       const responseText = managerObservation ? managerVisibleResponse(result.text) : result.text;
       if (managerObservation) {
-        for (const text of responseText ? chunkSlackText(toSlackMrkdwn(responseText)) : []) {
+        const parts = responseText ? chunkSlackText(toSlackMrkdwn(responseText)) : [];
+        const deliver = this.#finalOutbox?.stage(`observation:${message.eventId}`, message.channelId, threadTs, parts);
+        await childResult;
+        if (deliver) {
+          await deliver().catch(reportError);
+          return;
+        }
+        for (const text of parts) {
           try {
             await this.#deliveryQueue.send("post", () => this.#progressClient.chat.postMessage({
               channel: message.channelId, thread_ts: threadTs, text,
@@ -353,17 +370,22 @@ export class SlackBridge {
       }
 
       const reporter = openLive();
-      if (!childDelivery) reporter.record({
-        type: "public_notice",
-        text: "⚠️ Профільний агент завершив роботу. Доставку його стрічки перервано.",
-      });
+      let childDelivery = true;
+      const finishChildren = async () => {
+        childDelivery = await childResult !== false;
+        if (!childDelivery) reporter.record({
+          type: "public_notice",
+          text: "⚠️ Профільний агент завершив роботу. Доставку його стрічки перервано.",
+        });
+      };
       let responseDelivered = true;
       try {
         if (delegatedRequest) {
+          await finishChildren();
           await reporter.finishProgress().catch(reportError);
           await this.#deliverDelegationResponse(message, client, delegatedRequest, responseText || EMPTY_TURN_TEXT);
         } else {
-          await reporter.complete(responseText || EMPTY_TURN_TEXT);
+          await reporter.complete(responseText || EMPTY_TURN_TEXT, finishChildren);
         }
       } catch (error) {
         responseDelivered = false;
@@ -373,7 +395,8 @@ export class SlackBridge {
         });
         await this.#deliveryQueue.send("post", () => this.#progressClient.chat.postMessage({
           channel: message.channelId, thread_ts: threadTs,
-          text: `⚠️ Pi завершив роботу. Доставку результату в Slack перервано. Код звернення: ${correlationId}`,
+          text: this.#finalOutbox ? `⚠️ Pi завершив роботу, але доставку відповіді не підтверджено. Код звернення: ${correlationId}`
+            : `⚠️ Pi завершив роботу. Доставку результату в Slack перервано. Код звернення: ${correlationId}`,
           unfurl_links: false, unfurl_media: false,
         }), undefined, true).catch(reportError);
       } finally {
@@ -461,7 +484,8 @@ export class SlackBridge {
           const current = deploymentSummary(reporter.deployment);
           if (current && current !== previous) void workThread?.updateSummary(current).catch(reportError);
           else if (!current && event.type === "tool_execution_start") {
-            void workThread?.updateSummary(toolActivity(event.toolName)).catch(reportError);
+            const summary = event.toolName === "bash" ? commandPreview(event.args) : toolActivity(event.toolName);
+            void workThread?.updateSummary(summary).catch(reportError);
           }
         },
         onCompleted: finishResponse,
@@ -492,9 +516,14 @@ export class SlackBridge {
     request: IncomingDelegationRequest,
     response: string,
   ): Promise<void> {
+    const parts = delegationResponseMessages(request, toSlackMrkdwn(response));
+    if (this.#finalOutbox) {
+      await this.#finalOutbox.stage(`delegation-reply:${message.eventId}`, message.channelId, message.threadTs ?? message.ts, parts)();
+      return;
+    }
     let posted = 0;
     try {
-      for (const text of delegationResponseMessages(request, toSlackMrkdwn(response))) {
+      for (const text of parts) {
         await this.#deliveryQueue.send("post", () => this.#progressClient.chat.postMessage({
           channel: message.channelId, thread_ts: message.threadTs ?? message.ts, text,
           unfurl_links: false, unfurl_media: false,

@@ -72,13 +72,15 @@ pi-team capture deploy-agent  # last 200 lines of terminal output
 
 Detach using **Ctrl+b, then d**. Detaching does not stop Pi. `watch`/`attach` connect to the existing session and do not create observer sessions. Separate servers mean ordinary `tmux ls` on the operator's default socket will not list the agents; use `pi-team list`.
 
+A root operator can also run `pi-team chat support-agent` (or `sudo pi-team chat support-agent`). It sends text through the private mailbox into the same agent's queue without attaching to tmux, and prints the correlated result only in the terminal. `/exit` or Ctrl+D leaves; Ctrl+C cancels the current request without undoing completed actions. Dialogs needing confirmation are cancelled in this mode; submit such tasks from the native TUI instead. The normal Pi JSONL remains the session history; this command does not create a second chat history.
+
 Equivalent raw tmux command:
 
 ```bash
 tmux -S /home/dev-agent/.local/state/pi-slack-team/tmux.sock attach-session -r -t dev-agent
 ```
 
-Terminal output, tool arguments and thinking are visible to authorized terminal observers. Treat terminal captures as sensitive. Slack work threads publish public commentary, task statuses, and validated deployment counters.
+Terminal output, tool arguments and thinking are visible to authorized terminal observers. Treat terminal captures as sensitive. Slack work threads publish public commentary, task statuses, validated deployment counters, and fixed safe command previews. Arbitrary arguments and stdout stay private. Bridge final replies are staged in SQLite before sending and recovered without rerunning Pi; ambiguous Slack sends are reconciled by per-part metadata against the thread. If the Slack token cannot read the replies or reconciliation is incomplete, the reply stays queued rather than risking a duplicate. Progress cards are not replayed by this outbox.
 
 Since **0.4.1**, Slack-origin delegations publish the worker's live progress in the original thread. The worker posts a queued acknowledgement before submission and switches to running only after Pi accepts it. A DM or a failed initial worker post uses a labelled stream through the manager. No automatic invitations, new scopes or new configuration are added. See the precise behavior in [English](guide.en.md#delegation) / [українською](guide.uk.md#делегування).
 

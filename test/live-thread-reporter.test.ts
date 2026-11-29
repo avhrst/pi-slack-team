@@ -155,6 +155,6 @@ describe("Slack live work thread", () => {
 
     expect(chat.postMessage.mock.calls[1]?.[0].blocks).toBeUndefined();
     expect(chat.update).toHaveBeenCalledExactlyOnceWith({ channel: "C-channel", ts: "message-1", blocks: [],
-      text: "✅ Завершено · 🔧 Виконую командний крок" });
+      text: "✅ Завершено · 🔧 Виконую командний крок · аргументи приховано" });
   });
 });

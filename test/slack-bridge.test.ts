@@ -268,7 +268,7 @@ describe("Slack work threads", () => {
     await delivered(route("message", "First"));
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(slack.post.mock.calls.filter(([payload]) => payload.text === "Фінальний результат.")).toHaveLength(1);
-    expect(slack.post).toHaveBeenCalledWith(expect.objectContaining({ thread_ts: "2.1", text: expect.stringContaining("Доставку результату в Slack перервано") }));
+    expect(slack.post).toHaveBeenCalledWith(expect.objectContaining({ thread_ts: "2.1", text: expect.stringContaining("доставку відповіді не підтверджено") }));
     expect(slack.update).toHaveBeenLastCalledWith(expect.objectContaining({ ts: "2.1", text: expect.stringMatching(/^⚠️/u) }));
     expect(logger.error).not.toHaveBeenCalledWith("slack_message_failed", expect.anything());
   });

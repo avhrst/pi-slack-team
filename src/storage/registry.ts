@@ -100,6 +100,18 @@ function toRecord(row: ConversationRow): ConversationRecord {
   };
 }
 
+export interface SlackFinalRow {
+  id: string;
+  scope: string;
+  channel: string;
+  thread: string;
+  parts: string;
+  part: number;
+  attempted_at: number | null;
+  due: number;
+  attempts: number;
+}
+
 export class Registry {
   readonly #database: DatabaseSync;
   // Hot-path queries run per Slack message; compile each SQL text once.
@@ -174,6 +186,20 @@ export class Registry {
         state_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS slack_finals (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        thread TEXT NOT NULL,
+        parts TEXT NOT NULL,
+        part INTEGER NOT NULL DEFAULT 0,
+        attempted_at INTEGER,
+        due INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        sent INTEGER NOT NULL DEFAULT 0
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS slack_finals_due ON slack_finals(scope, due) WHERE sent = 0;
 
       CREATE INDEX IF NOT EXISTS processed_events_processed_at
         ON processed_events (processed_at);
@@ -347,6 +373,35 @@ export class Registry {
     this.#statement(`INSERT OR IGNORE INTO slack_threads
       (team_id, app_id, channel_id, thread_ts, engaged) VALUES (?, ?, ?, ?, 0)`)
       .run(key.teamId, key.appId, key.channelId, key.threadTs);
+  }
+
+  stageSlackFinal(id: string, scope: string, channel: string, thread: string, parts: string[], due: number): void {
+    this.#database.prepare("INSERT OR IGNORE INTO slack_finals (id, scope, channel, thread, parts, due) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, scope, channel, thread, JSON.stringify(parts), due);
+  }
+
+  pendingSlackFinal(id: string): SlackFinalRow | undefined {
+    return this.#database.prepare("SELECT * FROM slack_finals WHERE id = ? AND sent = 0").get(id) as unknown as SlackFinalRow | undefined;
+  }
+
+  dueSlackFinals(now: number, scope: string): string[] {
+    return (this.#database.prepare("SELECT id FROM slack_finals WHERE sent = 0 AND scope = ? AND due <= ? ORDER BY due LIMIT 20").all(scope, now) as { id: string }[])
+      .map(row => row.id);
+  }
+
+  markSlackFinalAttempt(id: string, now: number): void {
+    this.#database.prepare("UPDATE slack_finals SET attempted_at = ?, attempts = attempts + 1 WHERE id = ?").run(now, id);
+  }
+
+  deferSlackFinal(id: string, due: number, clearAttempt: boolean): void {
+    this.#database.prepare("UPDATE slack_finals SET due = ?, attempted_at = CASE WHEN ? THEN NULL ELSE attempted_at END WHERE id = ?")
+      .run(due, Number(clearAttempt), id);
+  }
+
+  advanceSlackFinal(id: string, sent: boolean, now: number): void {
+    this.#database.prepare(`UPDATE slack_finals SET part = part + 1, attempted_at = NULL, attempts = 0,
+      sent = ?, parts = CASE WHEN ? THEN '[]' ELSE parts END, due = ? WHERE id = ?`)
+      .run(Number(sent), Number(sent), now, id);
   }
 
   savePublication(id: string, state: unknown): void {

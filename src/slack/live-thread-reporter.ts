@@ -5,6 +5,7 @@ import { compactProgressText, publicProgressEvent, toolActivity } from "../pi/ac
 import type { RpcRecord } from "../pi/rpc-client.js";
 import type { IncomingSlackMessage } from "../routing/chat-key.js";
 import { chunkSlackText } from "./chunk-text.js";
+import { commandPreview } from "./command-preview.js";
 import { definiteSlackRejection, type SlackDeliveryQueue } from "./console-reporter.js";
 import { escapeSlackText } from "./mrkdwn.js";
 import { deploymentSnapshot, toSlackMrkdwn, type DeploymentSnapshot } from "./pi-progress.js";
@@ -30,8 +31,8 @@ const stepStatus = {
   error: "⚠️ Крок із помилкою або непідтвердженим результатом",
 } as const;
 
-function stepTitle(name: unknown): string {
-  if (name === "bash") return "🔧 Виконую командний крок";
+function stepTitle(name: unknown, args?: unknown): string {
+  if (name === "bash") return `🔧 ${commandPreview(args)}`;
   return `🔧 ${toolActivity(name)}`;
 }
 
@@ -107,7 +108,7 @@ export class SlackWorkProgress {
       const id = createHash("sha256").update(event.toolCallId).digest("hex").slice(0, 32);
       state = {
         name: event.toolName,
-        step: { kind: "step", id, title: stepTitle(event.toolName), status: "in_progress", detail: "" },
+        step: { kind: "step", id, title: stepTitle(event.toolName, event.type === "tool_execution_start" ? event.args : undefined), status: "in_progress", detail: "" },
         codes: [],
       };
       if (this.#steps.size >= MAX_TRACKED_STEPS) {
@@ -118,7 +119,7 @@ export class SlackWorkProgress {
     }
 
     if (event.type === "tool_execution_start" && state.name === undefined) state.name = event.toolName;
-    const title = stepTitle(state.name);
+    const title = event.type === "tool_execution_start" ? stepTitle(state.name, event.args) : state.step.title;
     if (event.type === "delegation_status" && typeof event.text === "string" &&
         (state.name === undefined || state.name === "delegate_to_worker")) {
       state.workerText = publicNote(event.text);
@@ -168,6 +169,7 @@ interface SlackLiveThreadOptions {
   threadTs: string;
   onError: (error: unknown) => void;
   nativeStreaming?: boolean;
+  stageFinal?: (parts: string[]) => () => Promise<void>;
 }
 
 interface StreamState { ts: string; opened: number; length: number }
@@ -230,8 +232,8 @@ export class SlackLiveThreadReporter {
 
   resume(): void { this.#paused = false; }
 
-  complete(finalText: string): Promise<void> {
-    return this.#publishResult(toSlackMrkdwn(stripVTControlCharacters(finalText.trim())) || "Агент завершив запит без текстової відповіді.");
+  complete(finalText: string, beforeProgressFinishes?: () => Promise<void>): Promise<void> {
+    return this.#publishResult(toSlackMrkdwn(stripVTControlCharacters(finalText.trim())) || "Агент завершив запит без текстової відповіді.", beforeProgressFinishes);
   }
 
   fail(text: string): Promise<void> {
@@ -263,10 +265,18 @@ export class SlackLiveThreadReporter {
     await this.#stopStream();
   }
 
-  #publishResult(text: string): Promise<void> {
+  #publishResult(text: string, beforeProgressFinishes?: () => Promise<void>): Promise<void> {
     this.#result ??= (async () => {
-      await this.finishProgress();
-      for (const part of chunkSlackText(text)) await this.#post(part);
+      const parts = chunkSlackText(text);
+      const deliver = this.options.stageFinal?.(parts);
+      await beforeProgressFinishes?.().catch(error => this.#reportError(error));
+      if (deliver) {
+        await this.finishProgress().catch(error => this.#reportError(error));
+        await deliver();
+      } else {
+        await this.finishProgress();
+        for (const part of parts) await this.#post(part);
+      }
     })();
     return this.#result;
   }
