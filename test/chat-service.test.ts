@@ -47,7 +47,7 @@ describe("direct Slack routing", () => {
     const prepare = vi.fn(async () => "bounded thread transcript");
     await worker.chat.handleMessage(tag);
     await manager.chat.handleMessage({ ...tag, appId: "AMANAGER", kind: "app-mention" }, { preparePrompt: prepare });
-    expect(prepare).toHaveBeenCalledExactlyOnceWith({ review: true });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith({ managerMention: true });
     expect(manager.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ appId: "AMANAGER", threadTs: "1.0" }), "UALICE", "bounded thread transcript", undefined, true, "UALICE");
     await manager.chat.handleMessage(message({ eventId: "Ev3", appId: "AMANAGER" }), { preparePrompt: prepare });
     expect(manager.prompt).toHaveBeenCalledTimes(1);
@@ -72,7 +72,7 @@ describe("direct Slack routing", () => {
     await firstEntered;
     const onQueued = vi.fn(async () => {});
     const second = chat.handleMessage(message({ kind: "app-mention", eventId: "Ev2", channelId: "COTHER" }), { onQueued });
-    await vi.waitFor(() => expect(onQueued).toHaveBeenCalledWith({ waiting: true, review: false, threadTs: "1.0" }));
+    await vi.waitFor(() => expect(onQueued).toHaveBeenCalledWith({ waiting: true, threadTs: "1.0" }));
     expect(prompt).toHaveBeenCalledTimes(1);
     release();
     await Promise.all([first, second]);

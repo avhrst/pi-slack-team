@@ -12,9 +12,9 @@ type MessageDisposition =
   | { type: "completed"; result: PiTurnResult };
 
 interface MessageHooks {
-  onQueued?: (context: { threadTs: string; review: boolean; waiting: boolean }) => Promise<void>;
-  preparePrompt?: (context: { review: boolean; afterTs?: string }) => Promise<string | { text: string; contextThroughTs?: string }>;
-  onStarted?: (context: { review: boolean }) => void;
+  onQueued?: (context: { threadTs: string; waiting: boolean }) => Promise<void>;
+  preparePrompt?: (context: { managerMention: boolean; afterTs?: string }) => Promise<string | { text: string; contextThroughTs?: string }>;
+  onStarted?: () => void;
   onPiEvent?: (event: PiEvent) => void;
   onCompleted?: (result: PiTurnResult) => Promise<void>;
   onFailed?: (error: unknown) => Promise<void>;
@@ -41,11 +41,11 @@ export class ChatService {
     if (!this.claimEvent(message.eventId)) return { type: "duplicate" };
 
     const shared = message.kind !== "direct-message";
-    const review = this.config.role === "manager" && shared;
+    const managerMention = this.config.role === "manager" && shared;
     // Managers never take ownership of worker threads, even after being tagged.
-    if (message.kind === "app-mention" && !review) this.registry.engageThread(key);
+    if (message.kind === "app-mention" && !managerMention) this.registry.engageThread(key);
     const waiting = this.#queue.pending;
-    const queued = Promise.resolve().then(() => hooks.onQueued?.({ threadTs: key.threadTs, review, waiting })).catch((error: unknown) => {
+    const queued = Promise.resolve().then(() => hooks.onQueued?.({ threadTs: key.threadTs, waiting })).catch((error: unknown) => {
       this.logger.warn("slack_queue_ack_failed", { agentId: this.config.agentId, eventId: message.eventId, error });
     });
     return this.#queue.run(async () => {
@@ -53,12 +53,12 @@ export class ChatService {
       const existing = this.registry.getConversation(key);
       if (!shared && existing && existing.ownerUserId !== message.userId) return { type: "ignored", reason: "conversation-owner-mismatch" };
       try {
-        hooks.onStarted?.({ review });
-        const afterTs = review ? undefined : this.registry.threadState(key).contextTs;
-        const prepared = await hooks.preparePrompt?.({ review, ...(afterTs ? { afterTs } : {}) }) ?? message.text;
+        hooks.onStarted?.();
+        const afterTs = managerMention ? undefined : this.registry.threadState(key).contextTs;
+        const prepared = await hooks.preparePrompt?.({ managerMention, ...(afterTs ? { afterTs } : {}) }) ?? message.text;
         const result = await this.runner.prompt(key, existing?.ownerUserId ?? message.userId,
           typeof prepared === "string" ? prepared : prepared.text, hooks.onPiEvent, shared, message.userId);
-        if (!review && typeof prepared !== "string" && prepared.contextThroughTs) {
+        if (!managerMention && typeof prepared !== "string" && prepared.contextThroughTs) {
           this.registry.advanceThreadContext(key, prepared.contextThroughTs);
         }
         await hooks.onCompleted?.(result);

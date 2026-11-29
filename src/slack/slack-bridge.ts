@@ -89,7 +89,7 @@ export class SlackBridge {
   }
 
   async handlePiUiRequest(context: PiUiRequestContext): Promise<Record<string, unknown>> {
-    if (context.signal.aborted || (this.config.role === "manager" && !context.conversation.channelId.startsWith("D"))) return { cancelled: true };
+    if (context.signal.aborted) return { cancelled: true };
     const automatic = matchAutomaticSelect(this.config.pi.autoSelect, context.request);
     if (automatic) return automatic.response;
     return this.#ui.request(context, text => this.#post(context.conversation.channelId, context.conversation.threadTs, text));
@@ -106,8 +106,8 @@ export class SlackBridge {
         message.userId === this.#botUserId || !allowedUserIds.includes(message.userId)) return;
     const channel = message.channelId;
     const thread = message.threadTs ?? message.ts;
-    // Channel managers do not participate in unattended followups or dialogs.
-    if (this.config.role === "manager" && message.kind === "channel-message") return;
+    // Only the requesting human may answer a pending dialog. Other untagged
+    // messages still go through role-based routing and cannot wake a manager.
     const dialog = this.#ui.consume(message, id => this.chat.claimEvent(id));
     if (dialog.handled) {
       if (dialog.acknowledgement) await this.#post(channel, thread, dialog.acknowledgement);
@@ -116,13 +116,12 @@ export class SlackBridge {
 
     let live: SlackLiveThreadReporter | undefined;
     let delivery: Promise<void> | undefined;
-    const statusEnabled = this.config.role !== "manager" || message.kind !== "app-mention";
     const nativeStream = this.config.slack.nativeDmStreaming && this.config.role === "worker" && message.kind === "direct-message";
     const report = () => this.logger.warn("slack_work_thread_delivery_failed", { agentId: this.config.agentId, eventId: message.eventId, threadTs: thread });
     const reporter = () => {
       if (!live) {
         live = new SlackLiveThreadReporter({ client: this.#client, queue: this.#delivery, channel, threadTs: thread, onError: report,
-          ...(statusEnabled ? { status: this.#statuses.forThread(channel, thread) } : {}),
+          status: this.#statuses.forThread(channel, thread),
           stageFinal: (parts, format) => this.#finals.stage(`turn:${message.eventId}`, channel, thread, parts, format, nativeStream) });
         this.#reporters.add(live);
       }
@@ -130,12 +129,10 @@ export class SlackBridge {
     };
     try {
       await this.chat.handleMessage(message, {
-        onStarted: ({ review }) => { if (!review) reporter().start(); },
-        preparePrompt: async ({ review, afterTs }) => {
-          const current = review
-            ? `Review only the history of this Slack thread. Do not run tools, change anything, or ask another agent to act. If thread history is incomplete, say so.\nCurrent user question: ${message.text}`
-            : await downloadSlackFiles(this.config, message, this.credentials.botToken);
-          if (!message.threadTs) return review ? `No earlier thread messages identified. Tag the manager inside the relevant worker thread to request its history.\n${current}` : current;
+        onStarted: () => reporter().start(),
+        preparePrompt: async ({ managerMention, afterTs }) => {
+          const current = await downloadSlackFiles(this.config, message, this.credentials.botToken);
+          if (!message.threadTs) return current;
           const botUserId = this.#botUserId;
           try {
             const text = await addSlackThreadContext(message, current, args => this.#client.conversations.replies(args),
@@ -144,12 +141,10 @@ export class SlackBridge {
           } catch {
             this.logger.warn("slack_thread_context_failed", { agentId: this.config.agentId, eventId: message.eventId });
             const fallback = this.#cache.context(message, afterTs, botUserId);
-            return (fallback || (review ? "Earlier Slack history is unavailable. Do not guess what was said.\n" : "")) + current;
+            return (fallback || (managerMention ? "Earlier Slack history is unavailable. Do not guess what was said.\n" : "")) + current;
           }
         },
-        onPiEvent: event => {
-          if (statusEnabled) reporter().record(event);
-        },
+        onPiEvent: event => reporter().record(event),
         onCompleted: async result => { delivery = reporter().complete(result.text || EMPTY_TURN_TEXT).catch(report); },
         onFailed: async () => {
           delivery ??= reporter().fail(`Pi не завершив запит. Ідентифікатор Slack: ${message.eventId}`).catch(report);

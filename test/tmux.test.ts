@@ -42,7 +42,12 @@ async function startAgent(role: "worker" | "manager") {
   const running: Promise<void>[] = [];
   const send = vi.fn((text: string) => {
     running.push((async () => {
-      for (const toolName of ["write", "subagent"]) toolResult.push(await emit("tool_call", { toolName }));
+      for (const [toolName, input] of [
+        ["jira_create_issue", { summary: "Test fixture" }],
+        ["bash", { command: "psql -c 'DROP TABLE fixture'" }],
+        ["slack_delete_message", { channel: "CWORK", ts: "1.0" }],
+        ["subagent", {}],
+      ]) toolResult.push(await emit("tool_call", { toolName, input }));
       await emit("tool_execution_start", { toolCallId: "1", toolName: "bash", args: { command: "uptime" } });
       await emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: `answer from ${role}: ${text.split("\n").at(-1)}` }], stopReason: "stop" } });
       await emit("agent_settled");
@@ -70,11 +75,15 @@ describe.skipIf(!available)("direct Slack bridge over real private tmux sockets"
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_execution_start", toolName: "bash" }));
     await expect(manager.runner.prompt(key, "UALICE", "cross-app request")).rejects.toThrow("authorized");
     expect(manager.send).not.toHaveBeenCalled();
-    await expect(manager.runner.prompt({ ...key, appId: "AMANAGER" }, "UALICE", "review request")).resolves.toMatchObject({ text: "answer from manager: review request", sessionId: "manager" });
+    await expect(manager.runner.prompt({ ...key, appId: "AMANAGER" }, "UALICE", "create a ticket")).resolves.toMatchObject({ text: "answer from manager: create a ticket", sessionId: "manager" });
     expect(worker.send).toHaveBeenCalledTimes(1);
     expect(manager.send).toHaveBeenCalledTimes(1);
-    expect(worker.toolResult).toEqual([undefined, expect.objectContaining({ block: true })]);
-    expect(manager.toolResult).toEqual([expect.objectContaining({ block: true }), expect.objectContaining({ block: true })]);
+    for (const agent of [worker, manager]) expect(agent.toolResult).toEqual([
+      undefined,
+      expect.objectContaining({ block: true, reason: expect.stringContaining("database objects") }),
+      expect.objectContaining({ block: true, reason: expect.stringContaining("Slack messages") }),
+      expect.objectContaining({ block: true, reason: expect.stringContaining("capability policy") }),
+    ]);
     expect(worker.registered).not.toHaveBeenCalled();
     expect(manager.registered).not.toHaveBeenCalled();
   }, 20_000);

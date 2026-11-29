@@ -93,8 +93,13 @@ describe("Slack to its own Pi", () => {
     expect(slack.post).toHaveBeenLastCalledWith(expect.objectContaining({ channel: "C1", thread_ts: "1.0" }));
   });
 
-  it("does not ask the manager to read until tagged, and falls back to scoped cached events", async () => {
-    const prompt = vi.fn<PiPromptRunner["prompt"]>(async () => result("reviewed"));
+  it("routes actions from an explicitly tagged manager to its own Pi, using only the source thread", async () => {
+    const prompt = vi.fn<PiPromptRunner["prompt"]>(async (_key, _user, _text, progress) => {
+      progress?.({ type: "tool_execution_start", toolName: "jira_create_issue", toolCallId: "create" });
+      await new Promise(resolve => setTimeout(resolve, 4_000));
+      progress?.({ type: "tool_execution_end", toolName: "jira_create_issue", toolCallId: "create" });
+      return result("Created TEST-1");
+    });
     await setup(prompt, "manager");
     const source = { channel: "C1", channel_type: "channel", thread_ts: "1.0" };
     await route("message", "Ev1", { ...source, text: "discussion in worker's thread" });
@@ -103,13 +108,31 @@ describe("Slack to its own Pi", () => {
     expect(prompt).not.toHaveBeenCalled();
     expect(slack.replies).not.toHaveBeenCalled();
     slack.replies.mockRejectedValueOnce(new Error("missing_scope"));
-    await deliver(route("app_mention", "Ev4", { ...source, ts: "1.3", text: "<@UBOT> review" }));
+    await deliver(route("app_mention", "Ev4", { ...source, ts: "1.3", text: "<@UBOT> create a Jira ticket" }));
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(prompt.mock.calls[0]?.[2]).toContain("worker response");
-    expect(prompt.mock.calls[0]?.[2]).toContain("Review only");
+    expect(prompt.mock.calls[0]?.[2]).toContain("create a Jira ticket");
+    expect(prompt.mock.calls[0]?.[2]).not.toMatch(/review only|do not run tools/i);
     expect(prompt.mock.calls[0]?.[2]).not.toContain("unrelated channel");
+    expect(slack.post).toHaveBeenCalledWith(expect.objectContaining({ channel: "C1", thread_ts: "1.0", markdown_text: "Created TEST-1" }));
+    expect(slack.update).toHaveBeenCalled();
     await route("message", "Ev5", { ...source, ts: "1.4", text: "ordinary follow-up" });
     expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts the original manager requester's untagged dialog reply without starting a second turn", async () => {
+    const prompt = vi.fn(async () => result());
+    const { bridge, registry } = await setup(prompt, "manager");
+    const conversation = registry.createConversation({ teamId: "T01", appId: "A01", channelId: "C1", threadTs: "1.0" }, "U01");
+    const response = bridge.handlePiUiRequest({ conversation, request: { type: "extension_ui_request", method: "confirm", title: "Confirm action" },
+      signal: new AbortController().signal });
+    await vi.advanceTimersByTimeAsync(100);
+    const source = { channel: "C1", channel_type: "channel", thread_ts: "1.0", text: "yes" };
+    await route("message", "Ev1", { ...source, user: "UOTHER" });
+    await deliver(route("message", "Ev2", source));
+    await expect(response).resolves.toEqual({ confirmed: true });
+    expect(slack.post).toHaveBeenCalledWith(expect.objectContaining({ text: "Confirmation accepted.", thread_ts: "1.0" }));
+    expect(prompt).not.toHaveBeenCalled();
   });
 
   it("lets Pi take the next request while Slack is still sending the first final", async () => {
