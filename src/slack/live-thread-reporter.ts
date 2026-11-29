@@ -10,12 +10,11 @@ import type { SlackDeliveryQueue } from "./delivery-queue.js";
 import { escapeSlackText } from "./mrkdwn.js";
 import { deploymentSnapshot, toSlackMrkdwn, type DeploymentSnapshot } from "./pi-progress.js";
 
-export interface SlackWorkStep { kind: "step"; id: string; title: string; status: "in_progress" | "complete" | "error"; detail: string }
+export interface SlackWorkStep { kind: "step"; id: string; title: string; status: "in_progress" | "complete" | "error"; detail: string; code?: string }
 export type SlackWorkProgressEntry = { kind: "note"; text: string } | SlackWorkStep;
 const stepStatus = { in_progress: "⚙️ Виконується", complete: "✅ Завершено", error: "⚠️ Крок із помилкою або непідтвердженим результатом" } as const;
 
 function stepTitle(name: unknown, args?: unknown): string {
-  if (name === "bash") return `🔧 ${commandPreview(args)}`;
   if (name === "subagent") {
     const input = args as { agent?: unknown; action?: unknown } | undefined;
     const profile = localChildProfiles.find(value => value === input?.agent);
@@ -33,7 +32,10 @@ function publicNote(value: string): string {
 }
 
 export function renderSlackWorkProgress(entry: SlackWorkProgressEntry): string {
-  return escapeSlackText(entry.kind === "note" ? entry.text : `${stepStatus[entry.status]} · ${entry.title}${entry.detail ? `\n${entry.detail}` : ""}`);
+  if (entry.kind === "note") return escapeSlackText(entry.text);
+  const heading = escapeSlackText(`${stepStatus[entry.status]} · ${entry.title}`);
+  const code = entry.code ? `\n\`\`\`\n${escapeSlackText(entry.code)}\n\`\`\`` : "";
+  return `${heading}${code}${entry.detail ? `\n${escapeSlackText(entry.detail)}` : ""}`;
 }
 
 function resultCodes(result: unknown): string[] {
@@ -79,8 +81,10 @@ export class SlackWorkProgress {
 
     const previous = this.#steps.get(event.toolCallId);
     if (previous && previous.step.status !== "in_progress") return;
+    const command = event.toolName === "bash" && event.type === "tool_execution_start" ? commandPreview(event.args) : undefined;
     const state = previous ?? { name: event.toolName, codes: [], step: { kind: "step", id: createHash("sha256").update(event.toolCallId).digest("hex").slice(0, 32),
-      title: stepTitle(event.toolName, event.args), status: "in_progress", detail: "" } };
+      title: command ? `🔧 ${command.title}` : stepTitle(event.toolName, event.args), status: "in_progress", detail: "",
+      ...(command?.code ? { code: command.code } : {}) } };
     if (!previous) {
       if (this.#steps.size >= 256) {
         const removable = [...this.#steps].find(([, item]) => item.step.status !== "in_progress");
@@ -228,8 +232,15 @@ export class SlackLiveThreadReporter {
   async #sendCard(step: SlackWorkStep, text: string, ts?: string): Promise<void> {
     const { client, channel, queue } = this.options;
     const details = [stepStatus[step.status], step.detail].filter(Boolean).join("\n");
-    const block = this.#nativeCards ? { type: "task_card", task_id: step.id, title: step.title, status: step.status,
-      details: { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: details }] }] } } : undefined;
+    const block = this.#nativeCards ? (step.code ? {
+      type: "rich_text",
+      elements: [
+        { type: "rich_text_section", elements: [{ type: "text", text: `${stepStatus[step.status]} · ${step.title}`, style: { bold: true } }] },
+        { type: "rich_text_preformatted", elements: [{ type: "text", text: step.code }] },
+        ...(step.detail ? [{ type: "rich_text_section", elements: [{ type: "text", text: step.detail }] }] : []),
+      ],
+    } : { type: "task_card", task_id: step.id, title: step.title, status: step.status,
+      details: { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: details }] }] } }) : undefined;
     if (ts) {
       const existingTs = ts;
       await queue.send("update", () => client.chat.update({ channel, ts: existingTs, text, blocks: block ? [block] : [] }), this.#abort.signal);

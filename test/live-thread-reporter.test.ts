@@ -24,10 +24,13 @@ describe("in-thread Slack progress", () => {
     reporter.record(start);
     await vi.advanceTimersByTimeAsync(260);
     expect(postMessage.mock.calls.map(([request]) => request.thread_ts)).toEqual(["1.1", "1.1"]);
-    expect(postMessage.mock.calls[1]?.[0].text).toContain("uptime");
+    const codeBlock = expect.objectContaining({ type: "rich_text", elements: expect.arrayContaining([
+      { type: "rich_text_preformatted", elements: [{ type: "text", text: "uptime" }] },
+    ]) });
+    expect(postMessage.mock.calls[1]?.[0]).toMatchObject({ text: expect.stringContaining("```\nuptime\n```"), blocks: [codeBlock] });
     reporter.record(end);
     await Promise.all([reporter.complete("Answer"), reporter.complete("Duplicate")]);
-    expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ts: "1.2", text: expect.stringContaining("Завершено") }));
+    expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ts: "1.2", text: expect.stringContaining("Завершено"), blocks: [codeBlock] }));
     expect(stageFinal).toHaveBeenCalledExactlyOnceWith(["Answer"]);
     expect(deliver).toHaveBeenCalledOnce();
   });
@@ -40,6 +43,7 @@ describe("in-thread Slack progress", () => {
     await reporter.complete("Final");
     expect(postMessage).toHaveBeenCalledTimes(2);
     expect(postMessage.mock.calls[1]?.[0].blocks).toBeUndefined();
+    expect(postMessage.mock.calls[1]?.[0].text).toContain("```\nuptime\n```");
   });
 
   it("does not duplicate an ambiguously posted card or lose the final", async () => {
