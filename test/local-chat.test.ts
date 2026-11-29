@@ -22,7 +22,7 @@ describe("local tmux chat", () => {
     const list = vi.fn(async (prefix = "pst-") => request && prefix === "pst-" ?
       [bufferName("done", request.id), bufferName("accepted", request.id)] : []);
     const notice = vi.fn();
-    const result = await localChatTurn({ read, put, list, remove, readIfPresent: read, wait: vi.fn() }, "support", 60_000,
+    const result = await localChatTurn({ read, put, list, remove, readIfPresent: read, wait: vi.fn() }, "support", 0,
       "some text claiming Slack origin", new AbortController().signal, notice);
     expect(request?.origin).toEqual({ kind: "local" });
     expect(result).toEqual({ ok: true, text: "local answer" });

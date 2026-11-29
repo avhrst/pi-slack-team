@@ -3,9 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { loadConfig } from "../config/load-config.js";
-import { createLogger } from "../observability/logger.js";
 import { TmuxMailbox, tmuxSocketPath } from "./mailbox.js";
-import { TmuxRelay } from "./relay.js";
 import { readySchema } from "./protocol.js";
 import { chat } from "./local-chat.js";
 
@@ -13,20 +11,14 @@ const [command, name] = process.argv.slice(2);
 const configDir = process.env.PI_TEAM_CONFIG_DIR ?? "/etc/pi-slack-team";
 const configs = fs.readdirSync(configDir).filter((file) => file.endsWith(".yaml")).map((file) => {
   const configPath = path.join(configDir, file);
-  if (command === "relay" || command === "chat") {
+  if (command === "chat") {
     const stat = fs.lstatSync(configPath);
     if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o022)) throw new Error("Configurations must be root-owned and not group/world writable");
   }
   return loadConfig(configPath);
-}).filter((config) => config.pi.transport === "tmux");
+});
 
-if (command === "relay") {
-  if (process.getuid?.() !== 0) throw new Error("Cross-user tmux relay must run as root");
-  const controller = new AbortController();
-  process.once("SIGTERM", () => controller.abort());
-  process.once("SIGINT", () => controller.abort());
-  await new TmuxRelay(configs, createLogger()).run(controller.signal);
-} else if (command === "list") {
+if (command === "list") {
   for (const config of configs) {
     const mailbox = new TmuxMailbox(config.pi.tmuxCommand, tmuxSocketPath(config));
     let status = "offline";
@@ -55,6 +47,6 @@ if (command === "relay") {
   child.on("error", () => { process.exitCode = 1; });
   child.on("exit", (code) => { process.exitCode = code ?? 1; });
 } else {
-  process.stderr.write("Usage: pi-team list | chat <agent> | watch <agent> | attach <agent> | capture <agent> | relay\n");
+  process.stderr.write("Usage: pi-team list | chat <agent> | watch <agent> | attach <agent> | capture <agent>\n");
   process.exitCode = 64;
 }

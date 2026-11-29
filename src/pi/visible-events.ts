@@ -1,88 +1,41 @@
-import type { RpcRecord } from "./rpc-client.js";
-import { compactProgressText, workerProgressDetails } from "./activity-progress.js";
+import { compactProgressText } from "./activity-progress.js";
+import type { PiEvent } from "./events.js";
 
-function object(value: unknown): Record<string, unknown> | undefined {
+function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" ? value as Record<string, unknown> : undefined;
 }
 
-function textContent(message: unknown): string {
-  const content = object(message)?.content;
-  if (!Array.isArray(content)) return "";
-  return content.flatMap((part) => {
-    const item = object(part);
+function smallResult(value: unknown) {
+  const content = record(value)?.content;
+  if (!Array.isArray(content)) return undefined;
+  const text = content.flatMap(part => {
+    const item = record(part);
     return item?.type === "text" && typeof item.text === "string" ? [item.text] : [];
-  }).join("\n");
+  }).join("\n").slice(-8_000);
+  return { content: [{ type: "text", text }] };
 }
 
-function boundedText(text: string): string {
-  // Also bound JSON expansion (control characters), not just UTF-16 length.
-  let result = text.slice(0, 200_000);
-  while (Buffer.byteLength(JSON.stringify(result)) > 400_000) result = result.slice(0, Math.floor(result.length * 0.8));
-  return result.length < text.length ? `${result}\n[transport text truncated]` : result;
-}
-
-function workerDetails(result: unknown): Record<string, unknown> {
-  const progress = object(object(result)?.details)?.progress;
-  const value = object(progress);
-  if (value?.version !== 1 || typeof value.workerId !== "string" ||
-      !/^[a-z][a-z0-9-]{1,62}$/u.test(value.workerId) || typeof value.text !== "string") return {};
-  return { details: workerProgressDetails(value.workerId, value.text) };
-}
-
-/** Allowlisted wire events: no assistant snapshots, thinking deltas or signatures. */
-export class VisibleEventProjector {
-  #text = "";
-  #message = 0;
-
-  project(event: RpcRecord): RpcRecord | undefined {
-    if (event.type === "message_start" && object(event.message)?.role === "assistant") {
-      this.#text = "";
-      this.#message++;
-      return { type: "message_start", message: { role: "assistant" }, messageId: this.#message };
+/** Progress only. No assistant snapshots, thinking, child task text or final text. */
+export function visibleEvent(event: PiEvent): PiEvent | undefined {
+  if (["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(event.type)) {
+    if (typeof event.toolCallId !== "string" || typeof event.toolName !== "string") return;
+    const { type, toolCallId, toolName } = event;
+    const args = record(event.args);
+    const visible: PiEvent = { type, toolCallId: toolCallId.slice(0, 300), toolName: toolName.slice(0, 80) };
+    if (type === "tool_execution_start" && args) {
+      if (toolName === "bash" && typeof args.command === "string") visible.args = { command: args.command.slice(0, 8_000) };
+      if (toolName === "subagent") visible.args = { agent: typeof args.agent === "string" ? args.agent.slice(0, 32) : undefined,
+        action: typeof args.action === "string" ? args.action.slice(0, 32) : undefined };
     }
-    if (event.type === "message_update") {
-      const update = object(event.assistantMessageEvent);
-      if (update?.type !== "text_delta" || typeof update.delta !== "string") return undefined;
-      // The SDK supplies a full message too. Read only its visible text blocks.
-      this.#text = object(event.message)?.content ? textContent(event.message) : this.#text + update.delta;
-      return { type: "message_update", messageId: this.#message,
-        assistantMessageEvent: { type: "text_snapshot", text: boundedText(this.#text) } };
-    }
-    if (event.type === "message_end" && object(event.message)?.role === "assistant") {
-      const text = boundedText(textContent(event.message));
-      this.#text = "";
-      return { type: "message_end", messageId: this.#message, message: { role: "assistant", content: [{ type: "text", text }] } };
-    }
-    if (event.type.startsWith("tool_execution_")) {
-      const output = textContent(event.type === "tool_execution_update" ? event.partialResult : event.result);
-      const visible: RpcRecord = {
-        type: event.type, toolCallId: event.toolCallId,
-        toolName: typeof event.toolName === "string" ? event.toolName.slice(0, 80) : "tool",
-        ...(event.args !== undefined ? { args: event.args } : {}),
-        ...(event.partialResult !== undefined ? { partialResult: { content: [{ type: "text", text: output.slice(0, 8_000) }], ...workerDetails(event.partialResult) } } : {}),
-        ...(event.result !== undefined ? { result: { content: [{ type: "text", text: output.slice(0, 8_000) }], ...workerDetails(event.result) } } : {}),
-        ...(output ? { outputLines: output.split(/\r?\n/u).length } : {}),
-        ...(event.isError !== undefined ? { isError: event.isError } : {}),
-      };
-      const bounded = JSON.parse(JSON.stringify(visible, (key, value: unknown) => {
-        if (key === "thinking" || key === "thinkingSignature" || object(value)?.type === "thinking") return undefined;
-        return typeof value === "string" ? value.slice(0, 8_000) : value;
-      })) as RpcRecord;
-      if (Buffer.byteLength(JSON.stringify(bounded)) <= 400_000) return bounded;
-      return { type: event.type, toolCallId: event.toolCallId, toolName: visible.toolName, isError: event.isError,
-        result: { content: [{ type: "text", text: "Large tool payload omitted from transport; inspect the agent terminal." }] } };
-    }
-    if (event.type === "agent_progress" && typeof event.text === "string") {
-      const text = compactProgressText(event.text);
-      return text ? { type: "agent_progress", text } : undefined;
-    }
-    if (["agent_start", "agent_waiting", "agent_resumed", "compaction_start", "compaction_end", "auto_retry_start", "auto_retry_end"].includes(event.type)) {
-      return { type: event.type,
-        ...(typeof event.attempt === "number" ? { attempt: event.attempt } : {}),
-        ...(typeof event.success === "boolean" ? { success: event.success } : {}),
-        ...(event.type === "compaction_end" ? { failed: Boolean(event.aborted || event.errorMessage) } : {}),
-      };
-    }
-    return undefined;
+    if (toolName === "bash" && type === "tool_execution_update") visible.partialResult = smallResult(event.partialResult);
+    if (toolName === "bash" && type === "tool_execution_end") visible.result = smallResult(event.result);
+    if (type === "tool_execution_end") visible.isError = event.isError === true;
+    return visible;
   }
+  if (event.type === "agent_progress" && typeof event.text === "string") {
+    const text = compactProgressText(event.text);
+    if (text) return { type: event.type, text };
+  }
+  if (["agent_waiting", "agent_resumed", "compaction_start", "auto_retry_start"].includes(event.type)) return { type: event.type };
+  return undefined;
 }

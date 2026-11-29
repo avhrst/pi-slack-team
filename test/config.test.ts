@@ -52,46 +52,26 @@ describe("agent config", () => {
     expect(config.slack.maxFilesPerMessage).toBe(5);
     expect(config.slack.uploadRetentionDays).toBe(7);
     expect(config.pi.command).toBe("/usr/bin/pi");
-    expect(config.pi.maxActiveSessions).toBeUndefined();
-    expect(config.pi.maxConcurrentTurns).toBe(4);
-    expect(config.pi.maxResidentProcesses).toBe(8);
-    expect(config.pi.idleTimeoutMs).toBe(300_000);
+    expect(config.pi.transport).toBe("tmux");
+    expect(config.pi).not.toHaveProperty("maxConcurrentTurns");
     expect(config.pi.autoSelect).toEqual([]);
   });
 
-  it("maps the deprecated active-session limit to concurrent turns", () => {
-    const input = structuredClone(validConfig());
-    Reflect.deleteProperty(input.pi, "maxConcurrentTurns");
-    const config = agentConfigSchema.parse({
-      ...input,
-      pi: { ...input.pi, maxActiveSessions: 2 },
-    });
-    expect(config.pi.maxConcurrentTurns).toBe(2);
+  it("accepts explicit unlimited turn deadlines without disabling I/O timeouts", () => {
+    const input = validConfig();
+    const cfg = agentConfigSchema.parse({ ...input, pi: { ...input.pi, turnTimeoutMs: 0 } });
+    expect(cfg.pi.turnTimeoutMs).toBe(0);
+    expect(cfg.pi.requestTimeoutMs).toBe(30_000);
+    for (const timeout of [-1, 1, 9_999, 86_400_001]) {
+      expect(() => agentConfigSchema.parse({ ...input, pi: { ...input.pi, turnTimeoutMs: timeout } })).toThrow();
+    }
+    expect(() => agentConfigSchema.parse({ ...input, pi: { ...input.pi, requestTimeoutMs: 0 } })).toThrow();
   });
 
-  it("validates concurrent turn and resident process limits", () => {
-    const input = structuredClone(validConfig());
-    const config = agentConfigSchema.parse({
-      ...input,
-      pi: {
-        ...input.pi,
-        maxConcurrentTurns: 4,
-        maxResidentProcesses: 8,
-      },
-    });
-    expect(config.pi.maxConcurrentTurns).toBe(4);
-    expect(config.pi.maxResidentProcesses).toBe(8);
-
-    expect(() =>
-      agentConfigSchema.parse({
-        ...input,
-        pi: {
-          ...input.pi,
-          maxConcurrentTurns: 4,
-          maxResidentProcesses: 2,
-        },
-      }),
-    ).toThrow("greater than or equal to the concurrent turn limit");
+  it("ignores retired concurrency controls and rejects explicitly configured RPC", () => {
+    const input = validConfig();
+    expect(agentConfigSchema.parse({ ...input, pi: { ...input.pi, maxActiveSessions: 2 } }).pi).not.toHaveProperty("maxActiveSessions");
+    expect(() => agentConfigSchema.parse({ ...input, pi: { ...input.pi, transport: "rpc" } })).toThrow();
   });
 
   it("ignores the retired Slack output mode in old configs", () => {
@@ -131,53 +111,9 @@ describe("agent config", () => {
     ).toThrow("automatic select titles must be unique");
   });
 
-  it("validates role-specific inter-agent peers and applies safe limits", () => {
-    const input = structuredClone(validConfig());
-    input.role = "manager";
-    const config = agentConfigSchema.parse({
-      ...input,
-      interAgent: {
-        peers: [
-          {
-            agentId: "specialist",
-            role: "worker",
-            appId: "A0000000001",
-            botUserId: "U0000000001",
-          },
-        ],
-      },
-    });
-
-    expect(config.interAgent).toMatchObject({
-      requestTimeoutMs: 900_000,
-      maxTaskChars: 30_000,
-      maxResponseChars: 50_000,
-    });
-  });
-
-  it("rejects same-role, self-app, and duplicate inter-agent peers", () => {
-    const input = structuredClone(validConfig());
-    expect(() =>
-      agentConfigSchema.parse({
-        ...input,
-        interAgent: {
-          peers: [
-            {
-              agentId: "other-worker",
-              role: "worker",
-              appId: input.slack.appId,
-              botUserId: "U0000000001",
-            },
-            {
-              agentId: "other-worker",
-              role: "worker",
-              appId: "A0000000001",
-              botUserId: "U0000000001",
-            },
-          ],
-        },
-      }),
-    ).toThrow();
+  it("does not retain legacy interAgent settings or enable delegation", () => {
+    const config = agentConfigSchema.parse({ ...validConfig(), role: "manager", interAgent: { peers: [{ agentId: "worker" }] } });
+    expect(config).not.toHaveProperty("interAgent");
   });
 
   it("provides valid public examples for both roles", () => {

@@ -16,9 +16,3 @@ pi:
   agentDir: /home/pi-worker/.pi/agent
   sessionDir: /home/pi-worker/.pi/agent/sessions
   turnTimeoutMs: 3600000
-interAgent:
-  peers:
-    - agentId: example-manager
-      role: manager
-      appId: A00000000000
-      botUserId: U00000000000

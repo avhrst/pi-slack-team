@@ -1,23 +1,20 @@
 display_information:
   name: Pinet Dev
-  description: Development coordinator, project manager, and specialist router.
+  description: Development assistant for direct messages and requested thread reviews.
   background_color: "#2457a6"
   long_description: >-
-    Pinet Dev coordinates engineering work, manages Jira and Confluence context,
-    and passively evaluates authorized human messages in every channel it joins.
-    It intervenes only when useful, routes implementation to specialist agents,
-    tracks progress, and reports results. Each Slack thread uses an isolated
-    persistent Pi session.
+    Pinet Dev handles its own direct messages. Tag it in a channel thread for a
+    read-only review; contact the specialist directly for execution.
 
 features:
   bot_user:
     display_name: Pinet Dev
     always_online: true
   agent_view:
-    agent_description: Engineering coordinator, Atlassian project manager, and agent router.
+    agent_description: Engineering and Atlassian assistant, connected directly to Pi.
     suggested_prompts:
-      - title: Coordinate a task
-        message: Analyze this request and coordinate it with the appropriate specialist.
+      - title: Analyze a task
+        message: Analyze this request and suggest the next steps.
       - title: Work with Jira
         message: Review or create the Jira work needed for this request.
       - title: Gather project context

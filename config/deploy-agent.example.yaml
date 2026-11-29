@@ -15,14 +15,8 @@ slack:
   maxFileBytes: 20971520
   maxFilesPerMessage: 5
 
-interAgent:
-  peers:
-    - agentId: dev
-      role: manager
-      appId: A00000000000
-      botUserId: U00000000000
-
 pi:
+  transport: tmux
   provider: openai-codex
   model: gpt-6.1-sol
   thinkingLevel: xhigh
@@ -30,9 +24,6 @@ pi:
   cwd: /home/deploy-agent/ms-app-update
   agentDir: /home/deploy-agent/.pi/agent
   sessionDir: /home/deploy-agent/.pi/agent/sessions
-  maxConcurrentTurns: 4
-  maxResidentProcesses: 8
-  idleTimeoutMs: 300000
 
 # Production credentials are loaded from systemd:
 #   $CREDENTIALS_DIRECTORY/slack_bot_token

@@ -5,7 +5,7 @@ import type { WebClient } from "@slack/web-api";
 import { describe, expect, it, vi } from "vitest";
 import { Registry } from "../src/storage/registry.js";
 import { SlackFinalOutbox } from "../src/slack/final-outbox.js";
-import { SlackDeliveryQueue } from "../src/slack/console-reporter.js";
+import { SlackDeliveryQueue } from "../src/slack/delivery-queue.js";
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "pi-final-outbox-"));

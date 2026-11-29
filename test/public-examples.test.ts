@@ -18,10 +18,7 @@ const publicFiles = [
     .readdirSync("docs")
     .filter((file) => file.endsWith(".md"))
     .map((file) => `docs/${file}`),
-  ...fs
-    .readdirSync("docs/adr")
-    .filter((file) => file.endsWith(".md"))
-    .map((file) => `docs/adr/${file}`),
+  "CHANGELOG.md",
 ];
 
 const slackToken = /\b(?:xox[baprs]|xapp|xoxe\.xoxp)-[A-Za-z0-9-]{16,}\b/gu;

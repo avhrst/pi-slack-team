@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig } from "../src/config/schema.js";
-import type { RpcRecord } from "../src/pi/rpc-client.js";
+import type { PiEvent } from "../src/pi/events.js";
 import { matchAutomaticSelect } from "../src/pi/ui-policy.js";
 
 const rules: AgentConfig["pi"]["autoSelect"] = [
   { title: "Live check passed. Choose:", option: "Import existing" },
 ];
 
-function request(overrides: Partial<RpcRecord> = {}): RpcRecord {
+function request(overrides: Partial<PiEvent> = {}): PiEvent {
   return {
     type: "extension_ui_request",
     id: "dialog-1",

@@ -3,7 +3,7 @@
 Start with one generic public example:
 
 - [`worker-agent.example.yaml`](worker-agent.example.yaml) for DMs, mentions and replies in engaged threads;
-- [`manager-agent.example.yaml`](manager-agent.example.yaml) for worker behavior plus ambient public/private channel messages.
+- [`manager-agent.example.yaml`](manager-agent.example.yaml) for its own DMs and explicitly requested read-only thread reviews.
 
 Both files are importable Slack app manifests and contain no workspace IDs, app IDs, user IDs, or credentials. Customize display names, descriptions, colors, and suggested prompts before creating the app.
 
@@ -20,7 +20,7 @@ Both roles subscribe to:
 - message.im
 ```
 
-The first authorized mention or trusted delegation engages the agent in a thread. Both roles accept subsequent replies from allowed humans without another mention. Workers reject other channel messages; managers may evaluate those as ambient observations and remain silent. The runtime `role` controls this difference. For an existing Slack App, update these event subscriptions as well as the runtime; a code update alone cannot enable events Slack does not send.
+The first authorized mention engages a worker in that thread so untagged human replies can continue the conversation. Managers review only when directly tagged; they do not engage the thread. No bot can trigger another bot. For an existing Slack App, update these event subscriptions as well as the runtime; a code update alone cannot enable events Slack does not send.
 
 ## Scopes
 

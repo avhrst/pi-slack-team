@@ -14,15 +14,8 @@ slack:
   maxFileBytes: 20971520
   maxFilesPerMessage: 5
 
-# Reciprocal identity of the dev manager allowed to delegate implementation.
-interAgent:
-  peers:
-    - agentId: dev
-      role: manager
-      appId: A00000000000
-      botUserId: U00000000000
-
 pi:
+  transport: tmux
   provider: openai-codex
   model: gpt-6.1-sol
   thinkingLevel: xhigh
@@ -30,8 +23,6 @@ pi:
   cwd: /home/msboard-agent/ms-dashboard
   agentDir: /home/msboard-agent/.pi/agent
   sessionDir: /home/msboard-agent/.pi/agent/sessions
-  maxActiveSessions: 1
-  idleTimeoutMs: 300000
   requestTimeoutMs: 30000
   # A dedicated existing-app deployment agent may use exact `autoSelect` rules
   # for the extension's import and update-existing choices. Keep them disabled

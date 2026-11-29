@@ -8,28 +8,12 @@ slack:
   # Synthetic IDs: replace all three values for the target workspace/app/user.
   teamId: T0000000000
   appId: A0000000000
-  # Manager observations remain restricted to explicitly authorized humans.
+  # Only allowlisted humans can request a channel review.
   allowedUserIds:
     - U0000000000
 
-# Replace each synthetic peer identity and configure the reciprocal dev peer on
-# that worker before enabling delegation.
-interAgent:
-  peers:
-    - agentId: deploy
-      role: worker
-      appId: A00000000000
-      botUserId: U00000000000
-    - agentId: msboard
-      role: worker
-      appId: A000000000000
-      botUserId: U000000000000
-    - agentId: support
-      role: worker
-      appId: A0000000000000
-      botUserId: U0000000000000
-
 pi:
+  transport: tmux
   provider: openai-codex
   model: gpt-6.1-sol
   thinkingLevel: xhigh
@@ -37,10 +21,7 @@ pi:
   cwd: /home/dev-agent
   agentDir: /home/dev-agent/.pi/agent
   sessionDir: /home/dev-agent/.pi/agent/sessions
-  maxActiveSessions: 1
-  idleTimeoutMs: 300000
 
-# Both roles subscribe to message.channels and message.groups; the role controls
-# ambient observation versus engaged-thread replies. Production credentials:
+# Production credentials:
 #   $CREDENTIALS_DIRECTORY/slack_bot_token
 #   $CREDENTIALS_DIRECTORY/slack_app_token

@@ -11,14 +11,8 @@ slack:
   allowedUserIds:
     - U0000000000
 
-interAgent:
-  peers:
-    - agentId: dev
-      role: manager
-      appId: A00000000000
-      botUserId: U00000000000
-
 pi:
+  transport: tmux
   provider: openai-codex
   model: gpt-6.1-sol
   thinkingLevel: xhigh
@@ -26,8 +20,6 @@ pi:
   cwd: /home/support-agent/ms-support
   agentDir: /home/support-agent/.pi/agent
   sessionDir: /home/support-agent/.pi/agent/sessions
-  maxActiveSessions: 1
-  idleTimeoutMs: 300000
 
 # Production credentials are loaded from systemd:
 #   $CREDENTIALS_DIRECTORY/slack_bot_token

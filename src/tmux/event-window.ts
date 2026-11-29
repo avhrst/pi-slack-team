@@ -1,8 +1,8 @@
-import type { RpcRecord } from "../pi/rpc-client.js";
+import type { PiEvent } from "../pi/events.js";
 
 export interface SequencedEvent {
   sequence: number;
-  event: RpcRecord;
+  event: PiEvent;
 }
 
 /**
@@ -34,14 +34,10 @@ export class RunEventWindow {
     this.#events = this.#events.filter((item) => item.sequence > throughSequence);
   }
 
-  push(event: RpcRecord): void {
+  push(event: PiEvent): void {
     if (event.type === "tool_execution_update" && typeof event.toolCallId === "string") {
       this.#events = this.#events.filter((item) =>
         item.event.type !== "tool_execution_update" || item.event.toolCallId !== event.toolCallId);
-    }
-    if (event.type === "message_update" && typeof event.messageId === "number") {
-      this.#events = this.#events.filter((item) =>
-        item.event.type !== "message_update" || item.event.messageId !== event.messageId);
     }
     this.#events.push({ sequence: ++this.#sequence, event });
     if (this.milestoneLimit > 0) {

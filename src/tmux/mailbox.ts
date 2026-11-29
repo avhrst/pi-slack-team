@@ -88,7 +88,7 @@ export class TmuxMailbox {
     const rows = await this.exec(["list-buffers", "-F", "#{buffer_name} #{buffer_created}"]);
     for (const row of rows.split("\n")) {
       const match = /^(pst-[a-zA-Z0-9_-]+) (\d{10,})$/.exec(row);
-      if (!match || ["pst-ready", "pst-team-status"].includes(match[1]!)) continue;
+      if (!match || match[1] === "pst-ready") continue;
       if (Number(match[2]) * 1_000 < beforeMs) await this.remove(match[1]!);
     }
   }

@@ -114,7 +114,7 @@ describe("Slack event parsing", () => {
     });
   });
 
-  it("preserves correlated envelope payload whitespace", () => {
+  it("treats an old envelope as ordinary text and keeps its bot identity for rejection", () => {
     expect(
       parseAppMentionEvent(
         body,
@@ -128,10 +128,11 @@ describe("Slack event parsing", () => {
           bot_profile: { app_id: "A02" },
         },
         "UBOT",
-      )?.text,
-    ).toBe(
-      "[pi-slack-team:v1:response:123e4567-e89b-12d3-a456-426614174000:ok:1/2]\nchunk ",
-    );
+      ),
+    ).toMatchObject({
+      text: "[pi-slack-team:v1:response:123e4567-e89b-12d3-a456-426614174000:ok:1/2]\nchunk",
+      botId: "BWORKER", senderAppId: "A02",
+    });
   });
 
   it("rejects an app mention event that does not mention this bot", () => {

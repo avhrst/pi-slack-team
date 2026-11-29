@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { WebClient } from "@slack/web-api";
 import type { Registry, SlackFinalRow } from "../storage/registry.js";
-import type { SlackDeliveryQueue } from "./console-reporter.js";
+import type { SlackDeliveryQueue } from "./delivery-queue.js";
 
 const EVENT_TYPE = "pi_team_final";
 const RETRY_MS = 30_000;
@@ -115,6 +115,7 @@ export class SlackFinalOutbox {
     let cursor: string | undefined;
     let unmarkedMatch = false;
     for (let page = 0; page < PAGE_LIMIT; page++) {
+      if (this.#closed) throw new Error("Slack final outbox closed");
       const result = await this.client.conversations.replies({
         channel: row.channel, ts: row.thread, oldest, limit: 100, include_all_metadata: true,
         ...(cursor ? { cursor } : {}),

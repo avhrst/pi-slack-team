@@ -8,34 +8,19 @@ slack:
   # Synthetic IDs: replace all three values for the target workspace/app/user.
   teamId: T0000000000
   appId: A0000000000
-  # Ambient observations remain restricted to explicitly authorized humans.
+  # Channel reviews require an explicit mention from an allowed human.
   allowedUserIds:
     - U0000000000
   fileUploads: false
   maxFileBytes: 20971520
   maxFilesPerMessage: 5
 
-# Optional, fail-closed manager -> worker delegation. Both apps must be in the
-# originating channel. appId and botUserId identify the sending worker app.
-interAgent:
-  peers:
-    - agentId: example-worker
-      role: worker
-      appId: A00000000000
-      botUserId: U00000000000
-  requestTimeoutMs: 900000
-  maxTaskChars: 30000
-  maxResponseChars: 50000
-
 pi:
+  transport: tmux
   command: /usr/bin/pi
   cwd: /home/pi-manager
   agentDir: /home/pi-manager/.pi/agent
   sessionDir: /home/pi-manager/.pi/agent/sessions
-  # Managers may receive many events; size these limits to host memory.
-  maxConcurrentTurns: 4
-  maxResidentProcesses: 8
-  idleTimeoutMs: 300000
   requestTimeoutMs: 30000
 
 # The Slack app must use manifests/manager-agent.example.yaml.

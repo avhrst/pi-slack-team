@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { createInterface } from "node:readline";
 import { stripVTControlCharacters } from "node:util";
 import type { AgentConfig } from "../config/schema.js";
+import { deadlineAfter, deadlineExpired } from "./deadline.js";
 import { bufferName, TmuxMailbox, tmuxSocketPath } from "./mailbox.js";
 import { readySchema, runRequestSchema, runResultSchema } from "./protocol.js";
 
@@ -22,7 +23,7 @@ export async function localChatTurn(
   };
   const initial = await health();
   const now = Date.now();
-  const request = runRequestSchema.parse({ id: randomUUID(), text, origin: { kind: "local" }, createdAt: now, expiresAt: now + timeout });
+  const request = runRequestSchema.parse({ id: randomUUID(), text, origin: { kind: "local" }, createdAt: now, expiresAt: deadlineAfter(timeout, now) });
   if ((await mailbox.list("pst-run-")).length >= 128) throw new Error("Agent request queue is full");
   const { id } = request;
   const eventPrefix = bufferName("events", id);
@@ -34,7 +35,7 @@ export async function localChatTurn(
   signal.throwIfAborted();
   try {
     await mailbox.put(bufferName("run", id), request);
-    while (!signal.aborted && Date.now() < request.expiresAt) {
+    while (!signal.aborted && !deadlineExpired(request.expiresAt)) {
       if (Date.now() - lastHealth > 3_000) {
         if ((await health()).instanceId !== initial.instanceId) throw new Error("Agent restarted; request not replayed");
         lastHealth = Date.now();

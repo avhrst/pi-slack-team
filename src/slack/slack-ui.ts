@@ -1,6 +1,6 @@
 import { conversationKey, type IncomingSlackMessage } from "../routing/chat-key.js";
 import { serializeConversationKey } from "../routing/chat-key.js";
-import type { PiUiRequestContext } from "../pi/session-pool.js";
+import type { PiUiRequestContext } from "../pi/turn-types.js";
 import { escapeSlackText, unwrapSlackLinks } from "./mrkdwn.js";
 
 const DEFAULT_DIALOG_TIMEOUT_MS = 5 * 60 * 1000;

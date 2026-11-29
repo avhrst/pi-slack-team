@@ -3,9 +3,8 @@
 import path from "node:path";
 import { loadConfig, loadSlackCredentials } from "./config/load-config.js";
 import { runDoctor } from "./cli/doctor.js";
-import { InterAgentGateway } from "./inter-agent/gateway.js";
 import { createLogger } from "./observability/logger.js";
-import { PiSessionPool, type PiUiHandler } from "./pi/session-pool.js";
+import type { PiUiHandler } from "./pi/turn-types.js";
 import { ChatService } from "./routing/chat-service.js";
 import { assertRuntimeIdentity } from "./security/runtime-identity.js";
 import { pruneSlackUploads } from "./slack/file-download.js";
@@ -40,21 +39,20 @@ async function start(configPath: string): Promise<void> {
   const credentials = loadSlackCredentials(config);
   const logger = createLogger();
   const registry = new Registry(path.join(config.stateDir, "state.sqlite"));
-  const interAgent = new InterAgentGateway(config, registry, logger);
   const slackReference: { bridge?: SlackBridge } = {};
   const uiHandler: PiUiHandler = async (context) =>
     slackReference.bridge ? slackReference.bridge.handlePiUiRequest(context) : { cancelled: true };
-  const pool = config.pi.transport === "tmux"
-    ? new TmuxAgentRunner(config, configPath, registry, logger, uiHandler)
-    : new PiSessionPool(config, registry, logger, uiHandler);
-  const chatService = new ChatService(config, registry, pool, logger);
+  const runner = new TmuxAgentRunner(config, configPath, registry, logger, uiHandler);
+  const chatService = new ChatService(config, registry, runner, logger);
   let stopping = false;
   let healthTimer: NodeJS.Timeout | undefined;
   let pruneTimer: NodeJS.Timeout | undefined;
 
   const pruneState = () => {
     try {
-      const removed = registry.pruneEvents(
+      // Unlimited turns may outlive the normal event deduplication window.
+      const unlimited = config.pi.turnTimeoutMs === 0;
+      const removed = unlimited ? 0 : registry.pruneEvents(
         new Date(Date.now() - PROCESSED_EVENT_RETENTION_MS),
       );
       if (removed > 0) {
@@ -83,9 +81,8 @@ async function start(configPath: string): Promise<void> {
     if (pruneTimer) clearInterval(pruneTimer);
     logger.info("runtime_stopping", { agentId: config.agentId, signal });
     await bridge.stop().catch(() => undefined);
-    await interAgent.stop().catch(() => undefined);
     try {
-      await pool.shutdown();
+      await runner.shutdown();
     } catch (error) {
       logger.error("pi_pool_shutdown_failed", { agentId: config.agentId, error });
     } finally {
@@ -106,13 +103,11 @@ async function start(configPath: string): Promise<void> {
     config,
     credentials,
     chatService,
-    interAgent,
     logger,
     failRuntime,
     registry,
   );
   slackReference.bridge = bridge;
-  if (pool instanceof TmuxAgentRunner) pool.presenter = bridge.delegations;
 
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
   process.once("SIGINT", () => void shutdown("SIGINT"));
@@ -129,22 +124,17 @@ async function start(configPath: string): Promise<void> {
     pruneState();
     pruneTimer = setInterval(pruneState, STATE_PRUNE_INTERVAL_MS);
     pruneTimer.unref();
-    if (pool instanceof TmuxAgentRunner) await pool.start(false);
-    await interAgent.start();
+    await runner.start();
     await bridge.start();
-    if (pool instanceof TmuxAgentRunner) {
-      pool.startPeers();
-      let healthCheckRunning = false;
-      healthTimer = setInterval(() => {
-        // A slow tmux server must not pile up overlapping health probes.
-        if (healthCheckRunning) return;
-        healthCheckRunning = true;
-        void pool.health()
-          .catch(() => failRuntime(new Error("tmux agent is no longer healthy")))
-          .finally(() => { healthCheckRunning = false; });
-      }, TMUX_HEALTH_INTERVAL_MS);
-      healthTimer.unref();
-    }
+    let healthCheckRunning = false;
+    healthTimer = setInterval(() => {
+      if (healthCheckRunning) return;
+      healthCheckRunning = true;
+      void runner.health()
+        .catch(() => failRuntime(new Error("tmux agent is no longer healthy")))
+        .finally(() => { healthCheckRunning = false; });
+    }, TMUX_HEALTH_INTERVAL_MS);
+    healthTimer.unref();
   } catch (error) {
     await shutdown("startup_failure");
     throw error;

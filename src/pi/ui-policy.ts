@@ -1,5 +1,5 @@
 import type { AgentConfig } from "../config/schema.js";
-import type { RpcRecord } from "./rpc-client.js";
+import type { PiEvent } from "./events.js";
 
 export interface AutomaticSelectMatch {
   response: { value: string };
@@ -13,7 +13,7 @@ export interface AutomaticSelectMatch {
  */
 export function matchAutomaticSelect(
   rules: AgentConfig["pi"]["autoSelect"],
-  request: RpcRecord,
+  request: PiEvent,
 ): AutomaticSelectMatch | undefined {
   if (
     request.type !== "extension_ui_request" ||

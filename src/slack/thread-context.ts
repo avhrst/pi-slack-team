@@ -4,6 +4,7 @@ import { decodeSlackEntities, neutralizeClosingTags } from "./mrkdwn.js";
 const MAX_THREAD_MESSAGES = 200;
 const MAX_THREAD_CONTEXT_CHARS = 50_000;
 const THREAD_PAGE_SIZE = 100;
+const MAX_THREAD_PAGES = 5;
 
 interface SlackHistoryFile {
   name?: unknown;
@@ -133,8 +134,10 @@ async function fetchThread(
   const seenCursors = new Set<string>();
   let root: SlackHistoryMessage | undefined;
   let cursor: string | undefined;
+  let pages = 0;
 
   do {
+    if (++pages > MAX_THREAD_PAGES) throw new Error("Slack thread history exceeds the bounded read");
     const page = await fetchReplies({
       channel: message.channelId,
       ts: threadTs,

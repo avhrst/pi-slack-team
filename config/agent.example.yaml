@@ -11,20 +11,12 @@ slack:
   allowedUserIds:
     - U0000000000
 
-interAgent:
-  peers:
-    - agentId: dev
-      role: manager
-      appId: A00000000000
-      botUserId: U00000000000
-
 pi:
+  transport: tmux
   command: /usr/bin/pi
   cwd: /home/support-agent
   agentDir: /home/support-agent/.pi/agent
   sessionDir: /home/support-agent/.pi/agent/sessions
-  maxActiveSessions: 1
-  idleTimeoutMs: 300000
   # Exact automatic selections are standing authorizations. Leave empty unless
   # the agent has a narrowly reviewed non-interactive workflow.
   # autoSelect:

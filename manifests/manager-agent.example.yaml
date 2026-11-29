@@ -1,23 +1,20 @@
 display_information:
   name: Example Pi Manager
-  description: Proactive Pi manager for authorized conversations in joined channels.
+  description: Pi assistant for direct messages and requested thread reviews.
   background_color: "#2457a6"
   long_description: >-
-    Example Pi Manager connects one Slack app to one Linux-isolated Pi agent.
-    In addition to direct messages and mentions, it evaluates authorized human
-    messages in every public or private channel it joins. It intervenes only
-    when useful and otherwise remains silent. Each Slack thread maps to a
-    separate persistent Pi session.
+    Example Pi Manager connects one Slack app to one persistent Pi process.
+    Tag it inside a channel thread to request a read-only review.
 
 features:
   bot_user:
     display_name: Example Pi Manager
     always_online: true
   agent_view:
-    agent_description: Coordinate work and proactively act on relevant channel messages.
+    agent_description: Review context and suggest next steps on request.
     suggested_prompts:
-      - title: Coordinate work
-        message: Review this request and coordinate the appropriate next steps.
+      - title: Review work
+        message: Review this request and suggest the next steps.
       - title: Track durable work
         message: Determine whether this work needs durable tracking.
   app_home:
