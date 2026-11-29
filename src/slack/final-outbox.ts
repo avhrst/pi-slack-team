@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { WebClient } from "@slack/web-api";
 import type { Registry, SlackFinalRow } from "../storage/registry.js";
-import type { SlackDeliveryQueue } from "./delivery-queue.js";
+import { confirmedRejection, type SlackDeliveryQueue } from "./delivery-queue.js";
+import { deliverStreamFinal, SLACK_STREAM_START_CHARS } from "./stream-final.js";
 
 const EVENT_TYPE = "pi_team_final";
 const RETRY_MS = 30_000;
@@ -26,18 +27,19 @@ export class SlackFinalOutbox {
     private readonly now = Date.now,
   ) {}
 
-  stage(id: string, channel: string, thread: string, parts: string[], format: SlackFinalFormat = "text"): () => Promise<void> {
+  stage(id: string, channel: string, thread: string, parts: string[], format: SlackFinalFormat = "text", nativeStream = false): () => Promise<void> {
     if (!parts.length) return async () => {};
-    // A live turn can finish its progress stream before ordinary delivery. The
-    // persisted row is already recoverable if the process dies during that flush.
+    // Persist before handing the turn back to Pi or waiting for Slack.
     id = `${this.scope}:${id}`;
-    // Existing rows are plain string arrays and retain their original format.
+    const due = this.now() + RETRY_MS;
     const payload = format === "markdown" ? { format, parts } : parts;
-    this.registry.stageSlackFinal(id, this.scope, channel, thread, payload, this.now() + RETRY_MS);
+    if (nativeStream && channel.startsWith("D") && format === "markdown" && parts.some(part => part.length > SLACK_STREAM_START_CHARS)) {
+      this.registry.stageSlackStreamFinal(id, this.scope, channel, thread, parts, due);
+    } else this.registry.stageSlackFinal(id, this.scope, channel, thread, payload, due);
     this.#staged.add(id);
     return () => {
       this.#staged.delete(id);
-      return this.deliver(id);
+      return this.deliver(id).catch(error => { this.onError(id); throw error; });
     };
   }
 
@@ -57,7 +59,8 @@ export class SlackFinalOutbox {
   }
 
   async retryDue(): Promise<void> {
-    for (const id of this.registry.dueSlackFinals(this.now(), this.scope)) {
+    const now = this.now();
+    for (const id of [...this.registry.dueSlackFinals(now, this.scope), ...this.registry.dueSlackStreamFinals(now, this.scope)]) {
       if (this.#closed) break;
       if (this.#staged.has(id)) continue;
       await this.deliver(id).catch(() => this.onError(id));
@@ -74,6 +77,9 @@ export class SlackFinalOutbox {
   }
 
   async #deliver(id: string): Promise<void> {
+    if (this.registry.pendingSlackStreamFinal(id)) {
+      await deliverStreamFinal(id, this.registry, this.client.chat, this.queue, this.now, () => this.#closed);
+    }
     for (let row = this.registry.pendingSlackFinal(id); row; row = this.registry.pendingSlackFinal(id)) {
       const payload = JSON.parse(row.parts) as string[] | { format: "markdown"; parts: string[] };
       const markdown = !Array.isArray(payload) && payload.format === "markdown";
@@ -101,11 +107,11 @@ export class SlackFinalOutbox {
             });
           } catch (error) {
             const value = error as { code?: string; statusCode?: number; data?: { error?: string } };
-            knownRejected = value?.code === "slack_webapi_rate_limited_error" || value?.statusCode === 429 ||
+            knownRejected = confirmedRejection(error) ||
               (value?.code === "slack_webapi_platform_error" && ["not_in_channel", "channel_not_found", "invalid_auth", "missing_scope", "invalid_arguments", "msg_too_long", "thread_not_found", "is_archived"].includes(value.data?.error ?? ""));
             throw error;
           }
-        }, undefined, true);
+        }, undefined, true, "final");
         if (!result.ts) throw new Error("Slack did not confirm final message timestamp");
         this.registry.advanceSlackFinal(id, row.part + 1 === parts.length, this.now());
       } catch {

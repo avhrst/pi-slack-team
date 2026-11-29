@@ -5,6 +5,8 @@
 - Forward Pi's public commentary and final replies as native Slack Markdown, preserving code fences, links, and whitespace in the payload. Show separate command previews in preformatted blocks.
 - Keep repeated commentary intact. When delivery metadata is missing and a matching Markdown send is plausible, leave the reply queued instead of risking a duplicate.
 - Remove the retired Slack text converter, unused direct dependency, and obsolete routing hooks.
+- Show a native working indicator and one live progress card per request, with prioritized finals and no Slack delivery wait in Pi's queue.
+- Preserve oversized Pi finals through private result receipts. An opt-in native Slack stream for long worker DM replies checkpoints each confirmed text write.
 
 ## 1.0.0
 

@@ -9,6 +9,12 @@ journalctl -u pi-slack-team@support-agent.service -n 100 --no-pager
 - **No Slack turn:** check the workspace/app IDs, human allowlist, channel membership and subscribed events. For a manager, tag it explicitly inside the thread. For a worker, tag it once before untagged continuations.
 - **Unable to review history:** check channel membership and Slack API scope. On channel API errors the bridge uses only the bounded event cache of that thread. After restart it may be empty; continue in-thread or quote the needed context explicitly.
 - **Answer absent after a tool run:** check `slack_final_delivery_pending`. A persisted final reply may be awaiting reconciliation (including if Slack omitted the delivery metadata). Do not repeat production actions just because delivery could not be confirmed.
-- **Old formatting:** check a newly posted message and distinguish Pi’s native Markdown from bridge-generated command cards. Restarting an agent does not change messages already posted; [examples and limits](tmux-team.md#what-slack-shows).
+- **Old formatting:** check a newly posted message and distinguish Pi’s native Markdown from the bridge-generated progress card. Restarting an agent does not change messages already posted; [examples and limits](tmux-team.md#what-slack-shows).
 - **Stale pane:** check the dedicated agent socket/process and the service journal. Make sure the bridge and pane use the same release. Do not kill a different user's tmux session.
 - **Rollout or rollback:** drain turns first, keep SQLite/JSONL, switch the release, and restart the matching bridge and pane. See [migration](guide.en.md#upgrade-from-the-relayrpc-version).
+
+## Native DM streaming pilot
+
+Keep `slack.nativeDmStreaming` off until testing the chosen worker. Verify a slow run in DM and a channel thread (one card, then unchanged final), a fast run (no card), and a long DM with the flag on (one final, same text). If Slack explicitly rejects opening an unsupported stream, the bridge switches to an ordinary Markdown post for the unsent suffix.
+
+The SQLite table `slack_stream_finals` is separate from the ordinary outbox, so rolling back to an older build does not replay a partially streamed reply. For an uncertain `start` or `append`, the entry stays pending with `due IS NULL`, the last confirmed `offset` and the unresolved `intent`; it logs `slack_final_delivery_pending` with the delivery ID. Check the original DM/Slack evidence and the checkpoint before taking manual action. Do not reset the intent and resend on the basis of a timeout or differently rendered Slack text. A failed textless `stop` can retry on the same Slack timestamp without retransmitting any text. Disabling the flag leaves recovery of already-staged rows on the new release enabled.

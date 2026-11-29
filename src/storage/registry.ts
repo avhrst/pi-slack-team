@@ -16,6 +16,12 @@ export interface SlackFinalRow {
   part: number; attempted_at: number | null; due: number; attempts: number;
 }
 
+export type SlackStreamIntent = "start" | "append" | "stop";
+export interface SlackStreamFinalRow {
+  id: string; scope: string; channel: string; thread: string; parts: string; part: number; offset: number;
+  stream_ts: string | null; intent: SlackStreamIntent | null; due: number | null;
+}
+
 const keyArgs = (key: ConversationKey) => [key.teamId, key.appId, key.channelId, key.threadTs] as const;
 
 export class Registry {
@@ -51,6 +57,13 @@ export class Registry {
         attempts INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0
       ) STRICT;
       CREATE INDEX IF NOT EXISTS slack_finals_due ON slack_finals(scope, due) WHERE sent = 0;
+      -- Isolated from the ordinary outbox: an older release must never replay a partially streamed answer.
+      CREATE TABLE IF NOT EXISTS slack_stream_finals (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL, parts TEXT NOT NULL,
+        part INTEGER NOT NULL DEFAULT 0, offset INTEGER NOT NULL DEFAULT 0, stream_ts TEXT,
+        intent TEXT CHECK (intent IN ('start', 'append', 'stop')), due INTEGER, sent INTEGER NOT NULL DEFAULT 0
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS slack_stream_finals_due ON slack_stream_finals(scope, due) WHERE sent = 0;
     `);
   }
 
@@ -108,9 +121,11 @@ export class Registry {
       WHERE context_ts IS NULL OR CAST(context_ts AS REAL) < CAST(excluded.context_ts AS REAL)`).run(...keyArgs(key), throughTs);
   }
 
-  stageSlackFinal(id: string, scope: string, channel: string, thread: string, parts: string[] | { format: "markdown"; parts: string[] }, due: number): void {
-    this.#sql("INSERT OR IGNORE INTO slack_finals (id, scope, channel, thread, parts, due) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(id, scope, channel, thread, JSON.stringify(parts), due);
+  stageSlackFinal(id: string, scope: string, channel: string, thread: string, parts: string[] | { format: "markdown"; parts: string[] },
+    due: number, streamFallback = false): void {
+    this.#sql(`INSERT OR IGNORE INTO slack_finals (id, scope, channel, thread, parts, due)
+      SELECT ?, ?, ?, ?, ?, ? WHERE ? OR NOT EXISTS (SELECT 1 FROM slack_stream_finals WHERE id = ?)`)
+      .run(id, scope, channel, thread, JSON.stringify(parts), due, Number(streamFallback), id);
   }
 
   pendingSlackFinal(id: string): SlackFinalRow | undefined {
@@ -134,6 +149,47 @@ export class Registry {
   advanceSlackFinal(id: string, sent: boolean, now: number): void {
     this.#sql(`UPDATE slack_finals SET part = part + 1, attempted_at = NULL, attempts = 0,
       sent = ?, parts = CASE WHEN ? THEN '[]' ELSE parts END, due = ? WHERE id = ?`).run(Number(sent), Number(sent), now, id);
+  }
+
+  stageSlackStreamFinal(id: string, scope: string, channel: string, thread: string, parts: string[], due: number): void {
+    this.#sql(`INSERT OR IGNORE INTO slack_stream_finals (id, scope, channel, thread, parts, due)
+      SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM slack_finals WHERE id = ?)`)
+      .run(id, scope, channel, thread, JSON.stringify(parts), due, id);
+  }
+
+  pendingSlackStreamFinal(id: string): SlackStreamFinalRow | undefined {
+    return this.#sql("SELECT * FROM slack_stream_finals WHERE id = ? AND sent = 0").get(id) as unknown as SlackStreamFinalRow | undefined;
+  }
+
+  dueSlackStreamFinals(now: number, scope: string): string[] {
+    return (this.#sql("SELECT id FROM slack_stream_finals WHERE sent = 0 AND scope = ? AND due <= ? ORDER BY due LIMIT 20")
+      .all(scope, now) as { id: string }[]).map(row => row.id);
+  }
+
+  setSlackStreamIntent(id: string, intent: SlackStreamIntent | null): void {
+    this.#sql("UPDATE slack_stream_finals SET intent = ? WHERE id = ?").run(intent, id);
+  }
+
+  deferSlackStreamFinal(id: string, due: number | null): void {
+    this.#sql("UPDATE slack_stream_finals SET due = ? WHERE id = ?").run(due, id);
+  }
+
+  confirmSlackStreamBytes(id: string, streamTs: string | null, offset: number): void {
+    this.#sql("UPDATE slack_stream_finals SET stream_ts = ?, offset = ?, intent = NULL WHERE id = ?").run(streamTs, offset, id);
+  }
+
+  advanceSlackStreamFinal(id: string, sent: boolean): void {
+    this.#sql(`UPDATE slack_stream_finals SET part = part + 1, offset = 0, stream_ts = NULL, intent = NULL,
+      sent = ?, parts = CASE WHEN ? THEN '[]' ELSE parts END WHERE id = ?`).run(Number(sent), Number(sent), id);
+  }
+
+  fallbackSlackStreamFinal(row: SlackStreamFinalRow, remaining: string[], now: number): void {
+    this.#database.exec("BEGIN IMMEDIATE");
+    try {
+      this.stageSlackFinal(row.id, row.scope, row.channel, row.thread, { format: "markdown", parts: remaining }, now, true);
+      this.advanceSlackStreamFinal(row.id, true);
+      this.#database.exec("COMMIT");
+    } catch (error) { this.#database.exec("ROLLBACK"); throw error; }
   }
 
   #sql(query: string): StatementSync {

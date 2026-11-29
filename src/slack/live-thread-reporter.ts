@@ -1,5 +1,4 @@
 import type { WebClient } from "@slack/web-api";
-import { createHash } from "node:crypto";
 import { publicProgressEvent, toolActivity } from "../pi/activity-progress.js";
 import type { PiEvent } from "../pi/events.js";
 import { localChildProfiles } from "../tmux/subagents.js";
@@ -9,109 +8,125 @@ import type { SlackFinalFormat } from "./final-outbox.js";
 import { splitSlackMarkdown } from "./markdown-parts.js";
 import { escapeSlackText } from "./mrkdwn.js";
 import { deploymentSnapshot, type DeploymentSnapshot } from "./pi-progress.js";
+import type { ThreadStatus } from "./thread-status.js";
 
-interface SlackWorkStep { kind: "step"; id: string; title: string; status: "in_progress" | "complete" | "error"; detail: string; code?: string }
-type SlackWorkProgressEntry = { kind: "note"; text: string } | SlackWorkStep;
-const stepStatus = { in_progress: "⚙️ Виконується", complete: "✅ Завершено", error: "⚠️ Крок із помилкою або непідтвердженим результатом" } as const;
+const CARD_DELAY_MS = 2_000;
+const CARD_INTERVAL_MS = 2_000;
+const STATUS_REFRESH_MS = 90_000;
+const QUIET_MS = 30_000;
+const MAX_TRACKED_STEPS = 256;
+const MAX_PREVIEWS = 3;
+const PROGRESS_EVENT_TYPE = "pi_team_progress";
+
+interface Step {
+  title: string; name: unknown; state: "running" | "complete" | "error"; code?: string;
+  snapshot?: DeploymentSnapshot; codes: string[];
+}
 
 function stepTitle(name: unknown, args?: unknown): string {
   if (name === "subagent") {
     const input = args as { agent?: unknown; action?: unknown } | undefined;
     const profile = localChildProfiles.find(value => value === input?.agent);
-    return profile ? `🔧 Локальний субагент · ${profile}`
-      : input?.action === "list" || input?.action === "guide" ? "🔧 Переглядаю довідку про субагентів" : "🔧 Локальний субагент";
+    return profile ? `Локальний субагент · ${profile}`
+      : input?.action === "list" || input?.action === "guide" ? "Переглядаю довідку про субагентів" : "Локальний субагент";
   }
-  return `🔧 ${toolActivity(name)}`;
-}
-
-export function renderSlackWorkProgress(entry: SlackWorkProgressEntry): string {
-  if (entry.kind === "note") return entry.text;
-  const heading = escapeSlackText(`${stepStatus[entry.status]} · ${entry.title}`);
-  const code = entry.code ? `\n\`\`\`\n${escapeSlackText(entry.code)}\n\`\`\`` : "";
-  return `${heading}${code}${entry.detail ? `\n${escapeSlackText(entry.detail)}` : ""}`;
+  return toolActivity(name);
 }
 
 function resultCodes(result: unknown): string[] {
   if (!result || typeof result !== "object" || !("content" in result) || !Array.isArray(result.content)) return [];
   const text = result.content.filter((part): part is { type: "text"; text: string } => part?.type === "text" && typeof part.text === "string")
-    .map(part => part.text).join("\n").slice(-64_000);
+    .map(part => part.text).join("\n").slice(-8_000);
   return [...text.matchAll(/(?:^|\n)[ \t]*((?:ORA|PLS|TNS)-\d{5}|SP2-\d{4})\b/gu)].map(match => match[1]!);
 }
 
-interface WorkStepState { step: SlackWorkStep; name: unknown; snapshot?: DeploymentSnapshot; codes: string[] }
-
-function stepDetail(state: WorkStepState): string {
-  const parts: string[] = [];
-  const status = state.snapshot;
-  if (status) {
-    parts.push(`${status.stage === "apex" ? "APEX" : "SQL"}: ${status.completed}/${status.planned} операцій, залишилося ${status.pending}`,
-      `OK ${status.ok} · WARN ${status.warn} · FAIL ${status.fail} · SKIP ${status.skip}`);
-    if (status.current) parts.push(`ТТ ${status.current}`);
-  }
-  if (state.codes.length) parts.push(`Коди: ${state.codes.join(", ")}`);
+function detail(step: Step): string {
+  const status = step.snapshot;
+  const parts = status ? [
+    `${status.stage === "apex" ? "APEX" : "SQL"}: ${status.completed}/${status.planned} операцій, залишилося ${status.pending}`,
+    `OK ${status.ok} · WARN ${status.warn} · FAIL ${status.fail} · SKIP ${status.skip}`,
+    ...(status.current ? [`ТТ ${status.current}`] : []),
+  ] : [];
+  if (step.codes.length) parts.push(`Коди: ${step.codes.join(", ")}`);
   return parts.join("\n");
 }
 
-/** Public, in-thread tool cards. Never relay arguments or raw stdout to Slack. */
+/** A bounded projection of observed tool facts. Never publishes tool output or unsafe arguments. */
 export class SlackWorkProgress {
-  readonly #steps = new Map<string, WorkStepState>();
-  #lastNote: string | undefined;
+  readonly #steps = new Map<string, Step>();
+  #completed = 0;
+  #failed = 0;
+  phase = "";
+  observedAt = 0;
 
-  record(event: PiEvent): SlackWorkProgressEntry | undefined {
-    if (event.type === "message_end") {
-      const note = publicProgressEvent(event.message);
-      return note ? this.record(note) : undefined;
-    }
-    if (event.type === "agent_progress" && typeof event.text === "string" && event.text.trim()) {
-      // Identical adjacent text may be distinct commentary or two fragments of a long message.
-      return { kind: "note", text: event.text };
-    }
-    if (event.type === "agent_waiting") return this.#note("⏸️ Очікую на вашу відповідь у Slack.");
-    if (event.type === "agent_resumed") return this.#note("▶️ Продовжую роботу.");
-    if (event.type === "compaction_start") return this.#note("🗂️ Упорядковую накопичений контекст.");
-    if (event.type === "auto_retry_start") return this.#note("🔄 Повторюю запит після тимчасової помилки.");
-    if (!["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(event.type) || typeof event.toolCallId !== "string") return;
-
-    const previous = this.#steps.get(event.toolCallId);
-    if (previous && previous.step.status !== "in_progress") return;
-    const command = event.toolName === "bash" && event.type === "tool_execution_start" ? commandPreview(event.args) : undefined;
-    const state = previous ?? { name: event.toolName, codes: [], step: { kind: "step", id: createHash("sha256").update(event.toolCallId).digest("hex").slice(0, 32),
-      title: command ? `🔧 ${command.title}` : stepTitle(event.toolName, event.args), status: "in_progress", detail: "",
-      ...(command?.code ? { code: command.code } : {}) } };
-    if (!previous) {
-      if (this.#steps.size >= 256) {
-        const removable = [...this.#steps].find(([, item]) => item.step.status !== "in_progress");
-        if (!removable) return;
+  record(event: PiEvent, now: number): boolean {
+    const signal: Record<string, string> = {
+      agent_waiting: "Очікую на вашу відповідь у Slack", agent_resumed: "Продовжую роботу",
+      compaction_start: "Упорядковую накопичений контекст", auto_retry_start: "Повторюю запит після тимчасової помилки",
+    };
+    if (Object.hasOwn(signal, event.type)) { this.phase = signal[event.type]!; this.observedAt = now; return true; }
+    if (!["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(event.type) || typeof event.toolCallId !== "string") return false;
+    const id = event.toolCallId;
+    let step = this.#steps.get(id);
+    if (step && step.state !== "running") return false;
+    if (!step) {
+      if (event.type !== "tool_execution_start") return false;
+      if (this.#steps.size >= MAX_TRACKED_STEPS) {
+        const removable = [...this.#steps].find(([, item]) => item.state !== "running");
+        if (!removable) return false;
         this.#steps.delete(removable[0]);
       }
-      this.#steps.set(event.toolCallId, state);
-    }
-    if (state.name === "bash" && event.type !== "tool_execution_start") {
+      const preview = event.toolName === "bash" ? commandPreview(event.args) : undefined;
+      step = { title: preview?.title ?? stepTitle(event.toolName, event.args), name: event.toolName, state: "running", codes: [],
+        ...(preview?.code ? { code: preview.code } : {}) };
+      this.#steps.set(id, step);
+    } else if (event.type === "tool_execution_start") return false;
+    const oldDetail = detail(step);
+    if (step.name === "bash" && event.type !== "tool_execution_start") {
       const payload = event.type === "tool_execution_update" ? event.partialResult : event.result;
       const snapshot = deploymentSnapshot(payload);
-      if (snapshot) state.snapshot = snapshot;
-      state.codes = [...new Set([...state.codes, ...resultCodes(payload)])].slice(-6);
+      if (snapshot) step.snapshot = snapshot;
+      step.codes = [...new Set([...step.codes, ...resultCodes(payload)])].slice(-6);
     }
-    const snapshot = state.snapshot;
-    const warnings = snapshot && (snapshot.warn || snapshot.fail || snapshot.skip || snapshot.pending);
-    const status = event.type === "tool_execution_end" ? (event.isError === true || warnings ? "error" : "complete") : state.step.status;
-    const entry: SlackWorkStep = { ...state.step, status, detail: stepDetail(state) };
-    if (previous && state.step.status === entry.status && state.step.detail === entry.detail) return;
-    state.step = entry;
-    return entry;
+    if (event.type === "tool_execution_end") {
+      const status = step.snapshot;
+      const warnings = status && (status.warn || status.fail || status.skip || status.pending);
+      step.state = event.isError === true || warnings ? "error" : "complete";
+      if (step.state === "error") ++this.#failed;
+      else ++this.#completed;
+    }
+    if (event.type === "tool_execution_update" && oldDetail === detail(step)) return false;
+    const active = [...this.#steps.values()].findLast(item => item.state === "running");
+    this.phase = active?.title ?? "Опрацьовую результати";
+    this.observedAt = now;
+    return true;
   }
 
-  interrupt(): SlackWorkStep[] {
-    return [...this.#steps.values()].filter(state => state.step.status === "in_progress").map(state => {
-      state.step = { ...state.step, status: "error", detail: [state.step.detail, "Завершення кроку не підтверджено."].filter(Boolean).join("\n") };
-      return state.step;
-    });
-  }
-
-  #note(text: string): SlackWorkProgressEntry | undefined {
-    if (this.#lastNote === text) return;
-    this.#lastNote = text;
-    return { kind: "note", text };
+  render(now: number, elapsed: number, terminal?: "complete" | "error") {
+    const steps = [...this.#steps.values()];
+    const active = steps.filter(item => item.state === "running").length;
+    const unconfirmed = terminal && active ? ` · без підтвердження ${active}` : "";
+    const phase = terminal === "complete" ? "✅ Завершено" : terminal === "error" ? "🛑 Запит не завершено" : `⚙️ ${this.phase}`;
+    const header = `${phase} · ${elapsed} с`;
+    const summary = `В роботі ${terminal ? 0 : active} · завершено ${this.#completed} · попереджень/помилок ${this.#failed}${unconfirmed}`;
+    const quiet = !terminal && now - this.observedAt >= QUIET_MS ? "\nНемає нових подій Pi." : "";
+    const previews = steps.filter(item => item.code).slice(-MAX_PREVIEWS);
+    const lastDetail = steps.findLast(item => detail(item));
+    const status = lastDetail ? detail(lastDetail) : "";
+    const section = (text: string, bold = false) => ({ type: "rich_text_section" as const, elements: [
+      { type: "text" as const, text, ...(bold ? { style: { bold: true } } : {}) },
+    ] });
+    const lines = previews.map(item => ({
+      label: `${item.state === "complete" ? "✅" : item.state === "error" || terminal ? "⚠️" : "⚙️"} ${item.title}`,
+      code: item.code!,
+    }));
+    return {
+      text: [escapeSlackText(`${header}\n${summary}${quiet}`), ...lines.map(item =>
+        `${escapeSlackText(item.label)}\n\`\`\`\n${escapeSlackText(item.code)}\n\`\`\``), ...(status ? [escapeSlackText(status)] : [])].join("\n"),
+      block: { type: "rich_text" as const, elements: [section(`${header}\n`, true), section(`${summary}${quiet}\n`),
+        ...lines.flatMap(item => [section(`${item.label}\n`), { type: "rich_text_preformatted" as const,
+          elements: [{ type: "text" as const, text: item.code }] }]), ...(status ? [section(`\n${status}`)] : [])] },
+    };
   }
 }
 
@@ -122,135 +137,164 @@ interface ReporterOptions {
   threadTs: string;
   onError: (error: unknown) => void;
   stageFinal: (parts: string[], format: SlackFinalFormat) => () => Promise<void>;
+  status?: ThreadStatus;
+  now?: () => number;
 }
 
-/** Progress is transient; only the final (or failure) is staged durably. */
+/** One transient card, with a separate lossless commentary and durable final lane. */
 export class SlackLiveThreadReporter {
   readonly #progress = new SlackWorkProgress();
-  readonly #abort = new AbortController();
-  readonly #pending = new Map<string, SlackWorkProgressEntry>();
-  readonly #posted = new Map<string, { ts: string; text: string }>();
-  readonly #uncertainCards = new Set<string>();
-  #nativeCards = true;
-  #accepting = true;
-  #sequence = 0;
-  #timer: NodeJS.Timeout | undefined;
-  #draining: Promise<void> | undefined;
+  readonly #stop = new AbortController();
+  readonly #stopLiveCard = new AbortController();
+  readonly #now: () => number;
+  #startedAt: number | undefined;
+  #lastWriteAt = -Infinity;
+  #lastText: string | undefined;
+  #statusTimer: NodeJS.Timeout | undefined;
+  #quietTimer: NodeJS.Timeout | undefined;
+  #cardTimer: NodeJS.Timeout | undefined;
+  #cardWrite: Promise<void> | undefined;
+  #cardTs: string | undefined;
+  #cardUncertain = false;
+  #nativeBlocks = true;
+  #revision = 0;
+  #renderedRevision = 0;
+  #notes = Promise.resolve();
+  #terminal: "complete" | "error" | undefined;
+  #finishedAt: number | undefined;
   #final: Promise<void> | undefined;
 
-  constructor(private readonly options: ReporterOptions) {}
+  constructor(private readonly options: ReporterOptions) { this.#now = options.now ?? Date.now; }
+
+  start(): void {
+    if (this.#startedAt !== undefined || this.#terminal || this.#stop.signal.aborted) return;
+    this.#startedAt = this.#now();
+    if (this.options.status) this.#statusTimer = setTimeout(() => void this.#showStatus(), CARD_DELAY_MS).unref();
+  }
 
   record(event: PiEvent): void {
-    if (!this.#accepting) return;
-    const entry = this.#progress.record(event);
-    if (!entry) return;
-    this.#pending.set(entry.kind === "step" ? entry.id : `note-${++this.#sequence}`, entry);
-    this.#timer ??= setTimeout(() => { this.#timer = undefined; void this.#flush(); }, 250).unref();
+    if (this.#terminal || this.#stop.signal.aborted) return;
+    this.start();
+    const note = event.type === "message_end" ? publicProgressEvent(event.message) : event;
+    if (note?.type === "agent_progress" && typeof note.text === "string" && note.text.trim()) {
+      const text = note.text;
+      this.#notes = this.#notes.then(() => this.#sendNote(text)).catch(error => this.#error(error));
+    } else if (this.#progress.record(event, this.#now())) {
+      ++this.#revision;
+      this.#scheduleCard();
+      clearTimeout(this.#quietTimer);
+      this.#quietTimer = setTimeout(() => { ++this.#revision; this.#scheduleCard(); }, QUIET_MS).unref();
+    }
   }
 
   complete(text: string): Promise<void> {
-    // Slack renders the existing Markdown; do not rewrite Pi's answer.
-    if (!text.trim()) return this.#finish(["Агент завершив запит без текстової відповіді."], "text");
-    return this.#finish(splitSlackMarkdown(text), "markdown");
+    return text.trim() ? this.#finish(splitSlackMarkdown(text), "markdown", "complete") :
+      this.#finish(["Агент завершив запит без текстової відповіді."], "text", "complete");
   }
 
   fail(text: string): Promise<void> {
-    return this.#finish([`🛑 ${escapeSlackText(text || "Запит перервано.")}`], "text");
+    return this.#finish([`🛑 ${escapeSlackText(text || "Запит перервано.")}`], "text", "error");
   }
 
   async close(): Promise<void> {
-    this.#accepting = false;
-    clearTimeout(this.#timer);
-    this.#abort.abort();
-    this.#pending.clear();
-    await this.#draining;
+    this.#stop.abort();
+    this.#stopTimers();
+    await Promise.allSettled([this.#notes, this.#cardWrite, this.#final, this.options.status?.clear()]);
   }
 
-  #finish(parts: string[], format: SlackFinalFormat): Promise<void> {
-    this.#final ??= (async () => {
-      const deliver = this.options.stageFinal(parts, format);
-      this.#accepting = false;
-      clearTimeout(this.#timer);
-      for (const entry of this.#progress.interrupt()) this.#pending.set(entry.id, entry);
-      await this.#flush();
-      await deliver();
-    })();
+  #finish(parts: string[], format: SlackFinalFormat, terminal: "complete" | "error"): Promise<void> {
+    if (this.#final) return this.#final;
+    // Persist synchronously before allowing the next Pi turn to start.
+    const deliver = this.options.stageFinal(parts, format);
+    this.#terminal = terminal;
+    this.#finishedAt = this.#now();
+    this.#stopTimers();
+    const clearing = this.options.status?.clear();
+    const final = this.#notes.then(deliver);
+    const activeCard = this.#cardWrite;
+    this.#final = Promise.allSettled([final, clearing, (async () => {
+      // Only update a previously confirmed card, never create one at completion.
+      await final.catch(() => undefined);
+      await activeCard;
+      if (this.#cardTs && !this.#stop.signal.aborted) await this.#writeCard(true).catch(error => this.#error(error));
+    })()]).then(async () => { await final; });
     return this.#final;
   }
 
-  #flush(): Promise<void> {
-    this.#draining ??= this.#deliver().finally(() => { this.#draining = undefined; });
-    return this.#draining;
+  #stopTimers(): void {
+    this.#stopLiveCard.abort();
+    clearTimeout(this.#cardTimer);
+    clearTimeout(this.#statusTimer);
+    clearTimeout(this.#quietTimer);
   }
 
-  async #deliver(): Promise<void> {
-    while (this.#pending.size && !this.#abort.signal.aborted) {
-      const entries = [...this.#pending.values()];
-      this.#pending.clear();
-      for (const entry of entries) {
-        if (this.#abort.signal.aborted) return;
-        if (entry.kind === "note") await this.#sendNote(entry.text).catch(error => this.#error(error));
-        else await this.#writeCard(entry).catch(error => this.#error(error));
-      }
+  async #showStatus(): Promise<void> {
+    if (this.#terminal || this.#stop.signal.aborted || this.#cardTs || !this.options.status) return;
+    const shown = await this.options.status.show();
+    if (shown && !this.#terminal && !this.#cardTs && !this.#stop.signal.aborted) {
+      this.#statusTimer = setTimeout(() => void this.#showStatus(), STATUS_REFRESH_MS).unref();
     }
+  }
+
+  #scheduleCard(): void {
+    if (this.#terminal || this.#stop.signal.aborted || this.#cardUncertain || this.#cardWrite || this.#cardTimer) return;
+    const due = Math.max(this.#startedAt! + CARD_DELAY_MS, this.#lastWriteAt + CARD_INTERVAL_MS);
+    this.#cardTimer = setTimeout(() => {
+      this.#cardTimer = undefined;
+      this.#cardWrite = this.#writeCard(false).catch(error => this.#error(error)).finally(() => {
+        this.#cardWrite = undefined;
+        if (this.#revision !== this.#renderedRevision) this.#scheduleCard();
+      });
+    }, Math.max(0, due - this.#now())).unref();
   }
 
   async #sendNote(original: string): Promise<void> {
     const { client, channel, queue, threadTs } = this.options;
     for (const markdown_text of splitSlackMarkdown(original)) {
       await queue.send("post", () => client.chat.postMessage({ channel, thread_ts: threadTs, markdown_text,
-        link_names: false, unfurl_links: false, unfurl_media: false }), this.#abort.signal, true);
+        link_names: false, unfurl_links: false, unfurl_media: false }), this.#stop.signal, true);
     }
   }
 
-  async #writeCard(step: SlackWorkStep): Promise<void> {
-    if (this.#uncertainCards.has(step.id)) return;
-    const text = renderSlackWorkProgress(step);
-    const previous = this.#posted.get(step.id);
-    if (previous?.text === text) return;
-    try { await this.#sendCard(step, text, previous?.ts); }
+  async #writeCard(terminal: boolean): Promise<void> {
+    const { client, channel, queue, threadTs } = this.options;
+    const signal = terminal ? this.#stop.signal : this.#stopLiveCard.signal;
+    const ts = this.#cardTs;
+    const send = () => queue.send(ts ? "update" : "post", async () => {
+      signal.throwIfAborted();
+      const now = this.#now();
+      const elapsed = Math.max(0, Math.floor(((terminal ? this.#finishedAt! : now) - this.#startedAt!) / 1000));
+      const card = this.#progress.render(now, elapsed, terminal ? this.#terminal : undefined);
+      this.#renderedRevision = this.#revision;
+      if (card.text === this.#lastText) return;
+      this.#lastWriteAt = now;
+      const message = { channel, text: card.text, blocks: this.#nativeBlocks ? [card.block] : [] };
+      if (ts) await client.chat.update({ ...message, ts });
+      else {
+        const posted = await client.chat.postMessage({ ...message, thread_ts: threadTs, unfurl_links: false, unfurl_media: false,
+          metadata: { event_type: PROGRESS_EVENT_TYPE, event_payload: {} } });
+        if (!posted.ts) throw new Error("Slack did not confirm the progress card timestamp");
+        this.#cardTs = posted.ts;
+        clearTimeout(this.#statusTimer);
+        void this.options.status?.clear();
+      }
+      this.#lastText = card.text;
+    }, signal, !ts, "progress");
+    try { await send(); }
     catch (error) {
+      if (signal.aborted) return;
       const code = (error as { data?: { error?: string } } | undefined)?.data?.error;
-      if (this.#nativeCards && ["invalid_blocks", "invalid_block", "invalid_arguments"].includes(code ?? "")) {
-        this.#nativeCards = false;
-        await this.#sendCard(step, text, previous?.ts);
+      if (this.#nativeBlocks && ["invalid_blocks", "invalid_block", "invalid_arguments"].includes(code ?? "")) {
+        this.#nativeBlocks = false;
+        try { await send(); } catch (fallbackError) { if (!ts) this.#cardUncertain = true; throw fallbackError; }
       } else {
-        if (!previous) this.#uncertainCards.add(step.id);
+        if (!ts) this.#cardUncertain = true;
         throw error;
       }
     }
   }
 
-  async #sendCard(step: SlackWorkStep, text: string, ts?: string): Promise<void> {
-    const { client, channel, queue } = this.options;
-    const details = [stepStatus[step.status], step.detail].filter(Boolean).join("\n");
-    const block = this.#nativeCards ? (step.code ? {
-      type: "rich_text",
-      elements: [
-        { type: "rich_text_section", elements: [{ type: "text", text: `${stepStatus[step.status]} · ${step.title}`, style: { bold: true } }] },
-        { type: "rich_text_preformatted", elements: [{ type: "text", text: step.code }] },
-        ...(step.detail ? [{ type: "rich_text_section", elements: [{ type: "text", text: step.detail }] }] : []),
-      ],
-    } : { type: "task_card", task_id: step.id, title: step.title, status: step.status,
-      details: { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: details }] }] } }) : undefined;
-    if (ts) {
-      const existingTs = ts;
-      await queue.send("update", () => client.chat.update({ channel, ts: existingTs, text, blocks: block ? [block] : [] }), this.#abort.signal);
-    } else {
-      const posted = await this.#post(text, block);
-      if (!posted.ts) throw new Error("Slack did not confirm the task card timestamp");
-      ts = posted.ts;
-    }
-    this.#posted.set(step.id, { ts, text });
-  }
-
-  #post(text: string, block?: { type: string }) {
-    const { client, channel, queue, threadTs } = this.options;
-    return queue.send("post", () => client.chat.postMessage({ channel, thread_ts: threadTs, text,
-      ...(block ? { blocks: [block] } : {}), unfurl_links: false, unfurl_media: false }), this.#abort.signal, true);
-  }
-
   #error(error: unknown): void {
-    if (!this.#abort.signal.aborted) this.options.onError(error);
+    if (!this.#stop.signal.aborted) this.options.onError(error);
   }
 }

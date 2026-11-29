@@ -14,6 +14,7 @@ type MessageDisposition =
 interface MessageHooks {
   onQueued?: (context: { threadTs: string; review: boolean; waiting: boolean }) => Promise<void>;
   preparePrompt?: (context: { review: boolean; afterTs?: string }) => Promise<string | { text: string; contextThroughTs?: string }>;
+  onStarted?: (context: { review: boolean }) => void;
   onPiEvent?: (event: PiEvent) => void;
   onCompleted?: (result: PiTurnResult) => Promise<void>;
   onFailed?: (error: unknown) => Promise<void>;
@@ -52,6 +53,7 @@ export class ChatService {
       const existing = this.registry.getConversation(key);
       if (!shared && existing && existing.ownerUserId !== message.userId) return { type: "ignored", reason: "conversation-owner-mismatch" };
       try {
+        hooks.onStarted?.({ review });
         const afterTs = review ? undefined : this.registry.threadState(key).contextTs;
         const prepared = await hooks.preparePrompt?.({ review, ...(afterTs ? { afterTs } : {}) }) ?? message.text;
         const result = await this.runner.prompt(key, existing?.ownerUserId ?? message.userId,

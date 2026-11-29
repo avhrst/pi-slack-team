@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SlackWorkProgress, renderSlackWorkProgress } from "../src/slack/live-thread-reporter.js";
+import { SlackWorkProgress } from "../src/slack/live-thread-reporter.js";
 import type { Origin } from "../src/tmux/protocol.js";
 import { prepareManagedLocalChild } from "../src/tmux/subagents.js";
 
@@ -30,9 +30,10 @@ describe("managed foreground subagents", () => {
   it("allows read-only help and displays only a fixed profile name in Slack", () => {
     expect(prepareManagedLocalChild({ action: "guide", options: { topic: "overview" } }, slack, 0)?.launch).toBe(false);
     const progress = new SlackWorkProgress();
-    const start = progress.record({ type: "tool_execution_start", toolCallId: "child", toolName: "subagent", args: { ...request, label: "PRIVATE" } });
-    expect(renderSlackWorkProgress(start!)).toContain("Локальний субагент · scout");
-    expect(renderSlackWorkProgress(start!)).not.toContain("PRIVATE");
-    expect(renderSlackWorkProgress(start!)).not.toContain(request.task);
+    progress.record({ type: "tool_execution_start", toolCallId: "child", toolName: "subagent", args: { ...request, label: "PRIVATE" } }, 0);
+    const { text } = progress.render(1_000, 1);
+    expect(text).toContain("Локальний субагент · scout");
+    expect(text).not.toContain("PRIVATE");
+    expect(text).not.toContain(request.task);
   });
 });

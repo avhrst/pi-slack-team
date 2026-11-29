@@ -13,6 +13,7 @@ import { PUBLIC_PROGRESS_GUIDANCE, publicProgressEvent } from "../pi/activity-pr
 import { splitSlackMarkdown } from "../slack/markdown-parts.js";
 import { TmuxMailbox, bufferName, tmuxSocketPath } from "./mailbox.js";
 import { requestPrompt, runRequestSchema, type RunRequest, type RunResult } from "./protocol.js";
+import { saveRunResult } from "./result-receipt.js";
 import { prepareManagedLocalChild, registerManagedChildCeiling } from "./subagents.js";
 
 /** Loaded only in the managed, interactive Pi pane. All transport is tmux buffers. */
@@ -73,16 +74,16 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
   };
   const finish = async (request: RunRequest, ok: boolean, text: string) => {
     const isActive = active === request;
-    const result: RunResult = { id: request.id, ok, text: text.slice(0, 200_000), ...metadata(),
+    const result: RunResult = { id: request.id, ok, text, ...metadata(),
       finalEventSequence: isActive ? events.sequence : 0 };
     // Write receipt before publishing: an interrupted/retried delivery never reruns tools.
-    fs.writeFileSync(path.join(receipts, `${request.id}.json`), JSON.stringify(result), { mode: 0o600 });
+    const envelope = saveRunResult(config.stateDir, result);
     if (isActive) await publishEvents(request);
     // Publish completion last: a caller may resubmit this ID as soon as it
     // sees done. Late cleanup must not delete that newly queued duplicate.
     await mailbox.remove(bufferName("run", request.id));
     await mailbox.remove(bufferName("cancel", request.id));
-    await mailbox.put(bufferName("done", request.id), result);
+    await mailbox.put(bufferName("done", request.id), envelope);
   };
 
   const finishActive = async (request: RunRequest, ok: boolean, text: string) => {

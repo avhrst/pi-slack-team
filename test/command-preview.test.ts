@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { commandPreview } from "../src/slack/command-preview.js";
-import { renderSlackWorkProgress, SlackWorkProgress } from "../src/slack/live-thread-reporter.js";
+import { SlackWorkProgress } from "../src/slack/live-thread-reporter.js";
 
 describe("Slack bash previews", () => {
   it("shows the command as code while running and retains it after completion", () => {
     const progress = new SlackWorkProgress();
-    const start = progress.record({ type: "tool_execution_start", toolName: "bash", toolCallId: "1", args: { command: "fail2ban-client status sshd" } });
-    expect(renderSlackWorkProgress(start!)).toContain("```\nfail2ban-client status sshd\n```");
-    const end = progress.record({ type: "tool_execution_end", toolName: "bash", toolCallId: "1" });
-    expect(renderSlackWorkProgress(end!)).toContain("```\nfail2ban-client status sshd\n```");
+    progress.record({ type: "tool_execution_start", toolName: "bash", toolCallId: "1", args: { command: "fail2ban-client status sshd" } }, 0);
+    expect(progress.render(1_000, 1).text).toContain("```\nfail2ban-client status sshd\n```");
+    progress.record({ type: "tool_execution_end", toolName: "bash", toolCallId: "1" }, 2_000);
+    expect(progress.render(2_000, 2, "complete").text).toContain("```\nfail2ban-client status sshd\n```");
   });
 
   it.each(["journalctl -u sshd -n 20 --no-pager", "systemctl is-active fail2ban.service"])("shows allowlisted service checks verbatim: %s", command => {

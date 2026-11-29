@@ -5,7 +5,8 @@ import { stripVTControlCharacters } from "node:util";
 import type { AgentConfig } from "../config/schema.js";
 import { deadlineAfter, deadlineExpired } from "./deadline.js";
 import { bufferName, TmuxMailbox, tmuxSocketPath } from "./mailbox.js";
-import { readySchema, runRequestSchema, runResultSchema } from "./protocol.js";
+import { readySchema, runRequestSchema } from "./protocol.js";
+import { resolveRunResult } from "./result-receipt.js";
 
 export function authorizeLocalChat(uid: number | undefined): void {
   // The Slack and operator entry points must not share the agent's Unix identity.
@@ -15,6 +16,7 @@ export function authorizeLocalChat(uid: number | undefined): void {
 export async function localChatTurn(
   mailbox: Pick<TmuxMailbox, "read" | "list" | "readIfPresent" | "put" | "remove" | "wait">,
   agentId: string, timeout: number, text: string, signal: AbortSignal, notice: (text: string) => void,
+  receipt?: { stateDir: string; ownerUid: number },
 ): Promise<{ text: string; ok: boolean }> {
   const health = async () => {
     const ready = readySchema.parse(await mailbox.read("pst-ready"));
@@ -56,8 +58,7 @@ export async function localChatTurn(
         dialogs.add(name);
       }
       if (names.includes(bufferName("done", id))) {
-        const result = runResultSchema.parse(await mailbox.read(bufferName("done", id)));
-        if (result.id !== id) throw new Error("Mismatched local chat result");
+        const result = resolveRunResult(await mailbox.read(bufferName("done", id)), id, receipt?.stateDir, receipt?.ownerUid);
         completed = true;
         return { text: result.text, ok: result.ok };
       }
@@ -97,7 +98,8 @@ export async function chat(config: AgentConfig): Promise<void> {
     for await (const line of input) {
       if (stop.signal.aborted || line.trim() === "/exit") break;
       if (line.trim()) {
-        const { text, ok } = await localChatTurn(mailbox, config.agentId, config.pi.turnTimeoutMs, line, stop.signal, notice);
+        const { text, ok } = await localChatTurn(mailbox, config.agentId, config.pi.turnTimeoutMs, line, stop.signal, notice,
+          { stateDir: config.stateDir, ownerUid: stat.uid });
         if (ok) process.stdout.write(`${terminalText(text)}\n`);
         else { notice(terminalText(text)); process.exitCode = 1; }
       }

@@ -8,7 +8,8 @@ import type { PiEvent } from "../pi/events.js";
 import type { PiTurnResult, PiUiHandler } from "../pi/turn-types.js";
 import type { ConversationKey, ConversationRecord, Registry } from "../storage/registry.js";
 import { bufferName, TmuxMailbox, tmuxSocketPath } from "./mailbox.js";
-import { readySchema, runResultSchema, type RunRequest, type RunResult } from "./protocol.js";
+import { readySchema, type RunRequest, type RunResult } from "./protocol.js";
+import { resolveRunResult } from "./result-receipt.js";
 import { deadlineAfter, deadlineExpired } from "./deadline.js";
 
 export class TmuxAgentRunner {
@@ -134,8 +135,7 @@ export class TmuxAgentRunner {
         if (names.includes(bufferName("done", request.id))) {
           const raw = await this.mailbox.readIfPresent(bufferName("done", request.id));
           if (raw !== undefined) {
-            const result = runResultSchema.parse(raw);
-            if (result.id !== request.id) throw new Error("Mismatched tmux result");
+            const result = resolveRunResult(raw, request.id, this.config.stateDir);
             if ((result.finalEventSequence ?? 0) <= lastSequence) {
               completed = true;
               if (!result.ok) throw new Error("Pi did not complete the turn");

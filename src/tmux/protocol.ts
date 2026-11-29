@@ -30,7 +30,7 @@ export const readySchema = z.object({
 });
 export type Ready = z.infer<typeof readySchema>;
 export const runResultSchema = z.object({
-  id: idSchema, ok: z.boolean(), text: z.string().max(200_000),
+  id: idSchema, ok: z.boolean(), text: z.string(),
   sessionFile: z.string(), sessionId: z.string(), finalEventSequence: z.number().int().nonnegative().optional(),
 });
 export type RunResult = z.infer<typeof runResultSchema>;

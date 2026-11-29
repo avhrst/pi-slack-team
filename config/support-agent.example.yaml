@@ -8,6 +8,8 @@ slack:
   # Synthetic IDs: replace all three values for the target workspace/app/user.
   teamId: T0000000000
   appId: A0000000000
+  # Enable only when piloting native Slack delivery for long DM replies.
+  nativeDmStreaming: false
   allowedUserIds:
     - U0000000000
 

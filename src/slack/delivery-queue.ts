@@ -1,57 +1,97 @@
 const DEFAULT_RETRY_DELAY_MS = 1_000;
 
-function retryDelay(error: unknown): number | undefined {
-  const record = error as { code?: unknown; retryAfter?: unknown; statusCode?: number; data?: { error?: unknown } } | undefined;
-  if (!record) return undefined;
-  const transient = record.code === "slack_webapi_rate_limited_error" || record.data?.error === "ratelimited" ||
-    record.code === "slack_webapi_request_error" || (record.code === "slack_webapi_http_error" &&
-      (record.statusCode === 429 || (record.statusCode ?? 0) >= 500));
-  return transient ? (typeof record.retryAfter === "number" && record.retryAfter >= 0 ? record.retryAfter * 1_000 : DEFAULT_RETRY_DELAY_MS) : undefined;
-}
+export type SlackWrite = "post" | "update" | "startStream" | "appendStream" | "stopStream";
+export type SlackPriority = "final" | "normal" | "progress";
+const priorityRank = { final: 0, normal: 1, progress: 2 } as const;
 
-function sleep(milliseconds: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise(resolve => {
-    const finish = () => { clearTimeout(timer); signal.removeEventListener("abort", finish); resolve(); };
-    const timer = setTimeout(finish, milliseconds);
-    signal.addEventListener("abort", finish, { once: true });
-  });
-}
+type Job = { method: SlackWrite; priority: SlackPriority; signal: AbortSignal; readyAt: number;
+  run: () => Promise<boolean>; abort: () => void };
 
-/** Share pacing across Slack posts/edits; never blindly retry ambiguous posts. */
+/** Pace writes across the app. A sleeping or throttled progress edit never
+ * occupies the writer, and only a confirmed rejection permits retrying a post. */
 export class SlackDeliveryQueue {
-  #tail: Promise<unknown> = Promise.resolve();
+  #pending: Job[] = [];
+  #running = false;
+  #timer: NodeJS.Timeout | undefined;
   #nextAt = 0;
-  readonly #cooldowns = new Map<string, number>();
+  readonly #cooldowns = new Map<SlackWrite, number>();
   readonly #stop = new AbortController();
 
-  constructor(readonly intervalMs = 1_250) {}
+  constructor(readonly intervalMs = 1_250, readonly now = Date.now) {}
 
-  send<T>(method: "post" | "update", operation: () => Promise<T>, signal?: AbortSignal, safePost = false): Promise<T> {
+  send<T>(method: SlackWrite, operation: () => Promise<T>, signal?: AbortSignal, safePost = false,
+    priority: SlackPriority = "normal"): Promise<T> {
     const combined = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
-    const result = this.#tail.then(async () => {
-      for (let attempt = 1; ; attempt++) {
-        combined.throwIfAborted();
-        const delay = Math.max(this.#nextAt, this.#cooldowns.get(method) ?? 0) - Date.now();
-        if (delay > 0) await sleep(delay, combined);
-        combined.throwIfAborted();
-        this.#nextAt = Date.now() + this.intervalMs;
-        try { return await operation(); }
-        catch (error) {
-          const delay = retryDelay(error);
-          if (delay !== undefined) this.#cooldowns.set(method, Date.now() + delay);
-          if (delay === undefined || attempt >= 3 || (safePost && method === "post" && !confirmedRejection(error))) throw error;
-        }
-      }
+    return new Promise((resolve, reject) => {
+      if (combined.aborted) { reject(combined.reason); return; }
+      let attempts = 0;
+      const finish = () => combined.removeEventListener("abort", job.abort);
+      const job: Job = {
+        method, priority, signal: combined, readyAt: 0,
+        abort: () => {
+          // An in-flight write still owns its result: aborting it would lose its receipt.
+          if (!this.#pending.includes(job)) return;
+          this.#pending = this.#pending.filter(item => item !== job);
+          finish(); reject(combined.reason); this.#pump();
+        },
+        run: async () => {
+          ++attempts;
+          try { resolve(await operation()); }
+          catch (error) {
+            const delay = retryDelay(error);
+            if (confirmedRejection(error)) this.#cooldowns.set(method, this.now() + (delay ?? DEFAULT_RETRY_DELAY_MS));
+            if (delay !== undefined && !combined.aborted && attempts < 3 && (!safePost || confirmedRejection(error))) {
+              job.readyAt = this.now() + delay;
+              return true;
+            }
+            reject(error);
+          }
+          finish();
+          return false;
+        },
+      };
+      combined.addEventListener("abort", job.abort, { once: true });
+      this.#pending.push(job);
+      this.#pump();
     });
-    this.#tail = result.catch(() => undefined);
-    return result;
+  }
+
+  #pump(): void {
+    clearTimeout(this.#timer);
+    if (this.#stop.signal.aborted || this.#running || !this.#pending.length) return;
+    const now = this.now();
+    const readyAt = (job: Job) => Math.max(this.#nextAt, job.readyAt, this.#cooldowns.get(job.method) ?? 0);
+    let next: Job | undefined;
+    let earliest = Infinity;
+    for (const job of this.#pending) {
+      const at = readyAt(job);
+      earliest = Math.min(earliest, at);
+      if (at <= now && (!next || priorityRank[job.priority] < priorityRank[next.priority])) next = job;
+    }
+    if (!next) { this.#timer = setTimeout(() => this.#pump(), Math.max(1, earliest - now)); return; }
+    const job = next;
+    this.#pending = this.#pending.filter(item => item !== job);
+    this.#running = true;
+    this.#nextAt = now + this.intervalMs;
+    void job.run().then(retry => {
+      if (retry) { this.#pending.push(job); if (job.signal.aborted) job.abort(); }
+      this.#running = false;
+      this.#pump();
+    });
   }
 
   close(): void { this.#stop.abort(); }
 }
 
-function confirmedRejection(error: unknown): boolean {
+function retryDelay(error: unknown): number | undefined {
+  const record = error as { code?: string; retryAfter?: number; statusCode?: number } | undefined;
+  if (confirmedRejection(error) || record?.code === "slack_webapi_request_error" ||
+      (record?.code === "slack_webapi_http_error" && (record.statusCode ?? 0) >= 500)) {
+    return typeof record?.retryAfter === "number" && record.retryAfter >= 0 ? record.retryAfter * 1_000 : DEFAULT_RETRY_DELAY_MS;
+  }
+}
+
+export function confirmedRejection(error: unknown): boolean {
   const value = error as { code?: string; statusCode?: number; data?: { error?: string } } | undefined;
   return value?.code === "slack_webapi_rate_limited_error" || value?.statusCode === 429 || value?.data?.error === "ratelimited";
 }

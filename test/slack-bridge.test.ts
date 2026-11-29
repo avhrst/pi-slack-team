@@ -9,6 +9,7 @@ import { Registry } from "../src/storage/registry.js";
 
 const slack = vi.hoisted(() => ({
   listeners: new Map<string, (args: Record<string, unknown>) => Promise<void>>(), post: vi.fn(), update: vi.fn(), replies: vi.fn(),
+  status: vi.fn(), startStream: vi.fn(), appendStream: vi.fn(), stopStream: vi.fn(),
 }));
 vi.mock("@slack/bolt", () => ({
   LogLevel: { ERROR: "error" }, SocketModeReceiver: class { client = { on: vi.fn(), removeListener: vi.fn() }; },
@@ -19,17 +20,18 @@ vi.mock("@slack/bolt", () => ({
   },
 }));
 vi.mock("@slack/web-api", () => ({ WebClient: class {
-  chat = { postMessage: slack.post, update: slack.update };
+  chat = { postMessage: slack.post, update: slack.update, startStream: slack.startStream, appendStream: slack.appendStream, stopStream: slack.stopStream };
+  assistant = { threads: { setStatus: slack.status } };
   conversations = { replies: slack.replies };
 } }));
 const { SlackBridge } = await import("../src/slack/slack-bridge.js");
 const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as Logger;
 const cleanups: Array<() => Promise<void>> = [];
 
-async function setup(prompt: PiPromptRunner["prompt"], role: "manager" | "worker" = "worker") {
+async function setup(prompt: PiPromptRunner["prompt"], role: "manager" | "worker" = "worker", nativeDmStreaming = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pst-slack-direct-"));
   const config = agentConfigSchema.parse({ version: 1, agentId: "support", role, expectedUnixUser: "support-agent", stateDir: dir,
-    slack: { teamId: "T01", appId: "A01", allowedUserIds: ["U01"] }, pi: { cwd: dir, agentDir: dir, sessionDir: dir } });
+    slack: { teamId: "T01", appId: "A01", allowedUserIds: ["U01"], nativeDmStreaming }, pi: { cwd: dir, agentDir: dir, sessionDir: dir } });
   const registry = new Registry(path.join(dir, "state.sqlite"));
   const bridge = new SlackBridge(config, { botToken: "fake", appToken: "fake" },
     new ChatService(config, registry, { prompt }, logger), logger, () => undefined, registry);
@@ -48,6 +50,10 @@ beforeEach(() => {
   let postCount = 0;
   slack.post.mockImplementation(async () => ({ ok: true, ts: `2.${++postCount}` }));
   slack.update.mockResolvedValue({ ok: true });
+  slack.status.mockResolvedValue({ ok: true });
+  slack.startStream.mockResolvedValue({ ok: true, ts: "2.3" });
+  slack.appendStream.mockResolvedValue({ ok: true });
+  slack.stopStream.mockResolvedValue({ ok: true });
   slack.replies.mockResolvedValue({ ok: true, messages: [] });
 });
 afterEach(async () => {
@@ -60,6 +66,8 @@ describe("Slack to its own Pi", () => {
     const markdown = "\n## Answer\n\n```bash\n  echo '<x>' && uptime\n```\n";
     const prompt = vi.fn<PiPromptRunner["prompt"]>(async (_key, _user, _text, progress) => {
       progress?.({ type: "tool_execution_start", toolName: "bash", toolCallId: "check", args: { command: "uptime" } });
+      await new Promise(resolve => setTimeout(resolve, 4_000));
+      progress?.({ type: "tool_execution_end", toolName: "bash", toolCallId: "check" });
       return result(markdown);
     });
     await setup(prompt);
@@ -102,6 +110,45 @@ describe("Slack to its own Pi", () => {
     expect(prompt.mock.calls[0]?.[2]).not.toContain("unrelated channel");
     await route("message", "Ev5", { ...source, ts: "1.4", text: "ordinary follow-up" });
     expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets Pi take the next request while Slack is still sending the first final", async () => {
+    const prompt = vi.fn(async () => result());
+    const { registry } = await setup(prompt);
+    let finishFirst!: (value: { ok: boolean; ts: string }) => void;
+    slack.post.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+    const first = route("message", "Ev1");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(slack.post).toHaveBeenCalledTimes(1);
+    expect(registry.pendingSlackFinal("T01:A01:turn:Ev1")).toBeDefined();
+    const second = route("message", "Ev2", { ts: "1.2" });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(registry.pendingSlackFinal("T01:A01:turn:Ev2")).toBeDefined();
+    finishFirst({ ok: true, ts: "2.1" });
+    await deliver(Promise.all([first, second]).then(() => undefined));
+  });
+
+  it("only uses native streaming for long worker DM finals and waits for completed Pi text", async () => {
+    const markdown = "\n## Answer\n" + "**точний Markdown**\n".repeat(170);
+    const prompt = vi.fn<PiPromptRunner["prompt"]>(async (_key, _user, _text, progress) => {
+      progress?.({ type: "message_update", text: "not a confirmed public answer" });
+      await new Promise(resolve => setTimeout(resolve, 4_000));
+      return result(markdown);
+    });
+    await setup(prompt, "worker", true);
+    const dm = route("message", "Ev1");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(slack.startStream).not.toHaveBeenCalled();
+    await deliver(dm);
+    expect(slack.startStream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channel: "D01", thread_ts: "1.1" }));
+    expect([...slack.startStream.mock.calls, ...slack.appendStream.mock.calls].map(([request]) => request.markdown_text).join("")).toBe(markdown);
+    expect(slack.stopStream).toHaveBeenCalledOnce();
+    expect(slack.post).not.toHaveBeenCalled();
+    const channel = { channel: "C1", channel_type: "channel", text: "<@UBOT> help", thread_ts: "1.0" };
+    await deliver(route("app_mention", "Ev2", channel));
+    expect(slack.startStream).toHaveBeenCalledOnce();
+    expect(slack.post).toHaveBeenCalledWith(expect.objectContaining({ channel: "C1", thread_ts: "1.0", markdown_text: markdown }));
   });
 
   it("keeps a Slack send failure queued instead of retrying Pi", async () => {

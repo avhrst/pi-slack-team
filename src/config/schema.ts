@@ -26,6 +26,7 @@ export const agentConfigSchema = z.preprocess(value => omitRetired(value, "inter
   stateDir: absolutePath,
   slack: z.preprocess(value => omitRetired(value, "progressMode"), z.object({
     teamId: slackId("T"), appId: slackId("A"), allowedUserIds: z.array(slackId("[UW]")).min(1),
+    nativeDmStreaming: z.boolean().default(false),
     fileUploads: z.boolean().default(false),
     maxFileBytes: z.number().int().min(1_024).max(100 * 1_024 * 1_024).default(20 * 1_024 * 1_024),
     maxFilesPerMessage: z.number().int().min(1).max(10).default(5),

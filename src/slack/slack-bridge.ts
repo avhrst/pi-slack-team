@@ -18,6 +18,7 @@ import { parseAppMentionEvent, parseChannelMessageEvent, parseMessageEvent } fro
 import { SlackUiBroker } from "./slack-ui.js";
 import { SlackThreadCache } from "./thread-cache.js";
 import { addSlackThreadContext } from "./thread-context.js";
+import { SlackThreadStatuses } from "./thread-status.js";
 
 /** One Slack application, one Unix identity and one Pi process. */
 export class SlackBridge {
@@ -29,6 +30,7 @@ export class SlackBridge {
   readonly #cache = new SlackThreadCache();
   readonly #reporters = new Set<SlackLiveThreadReporter>();
   readonly #finals: SlackFinalOutbox;
+  readonly #statuses: SlackThreadStatuses;
   #botUserId: string | undefined;
 
   constructor(private readonly config: AgentConfig, private readonly credentials: SlackCredentials,
@@ -37,6 +39,8 @@ export class SlackBridge {
     this.#client = new WebClient(credentials.botToken, {
       logLevel: LogLevel.ERROR, timeout: 15_000, retryConfig: { retries: 0 }, rejectRateLimitedCalls: true,
     });
+    this.#statuses = new SlackThreadStatuses((channel_id, thread_ts, status) =>
+      this.#client.assistant.threads.setStatus({ channel_id, thread_ts, status }));
     const receiver = new SocketModeReceiver({ appToken: credentials.appToken, autoReconnectEnabled: true,
       clientPingTimeout: 5_000, serverPingTimeout: 30_000, logLevel: LogLevel.ERROR });
     this.#app = new App({ token: credentials.botToken, receiver, logLevel: LogLevel.ERROR });
@@ -111,20 +115,22 @@ export class SlackBridge {
     }
 
     let live: SlackLiveThreadReporter | undefined;
+    let delivery: Promise<void> | undefined;
+    const statusEnabled = this.config.role !== "manager" || message.kind !== "app-mention";
+    const nativeStream = this.config.slack.nativeDmStreaming && this.config.role === "worker" && message.kind === "direct-message";
     const report = () => this.logger.warn("slack_work_thread_delivery_failed", { agentId: this.config.agentId, eventId: message.eventId, threadTs: thread });
     const reporter = () => {
       if (!live) {
         live = new SlackLiveThreadReporter({ client: this.#client, queue: this.#delivery, channel, threadTs: thread, onError: report,
-          stageFinal: (parts, format) => this.#finals.stage(`turn:${message.eventId}`, channel, thread, parts, format) });
+          ...(statusEnabled ? { status: this.#statuses.forThread(channel, thread) } : {}),
+          stageFinal: (parts, format) => this.#finals.stage(`turn:${message.eventId}`, channel, thread, parts, format, nativeStream) });
         this.#reporters.add(live);
       }
       return live;
     };
     try {
       await this.chat.handleMessage(message, {
-        onQueued: async ({ waiting, review }) => {
-          if (waiting && !review) await this.#post(channel, thread, "⏳ Запит поставлено в чергу цього агента.").catch(report);
-        },
+        onStarted: ({ review }) => { if (!review) reporter().start(); },
         preparePrompt: async ({ review, afterTs }) => {
           const current = review
             ? `Review only the history of this Slack thread. Do not run tools, change anything, or ask another agent to act. If thread history is incomplete, say so.\nCurrent user question: ${message.text}`
@@ -142,16 +148,18 @@ export class SlackBridge {
           }
         },
         onPiEvent: event => {
-          if (this.config.role !== "manager" || message.kind !== "app-mention") reporter().record(event);
+          if (statusEnabled) reporter().record(event);
         },
-        onCompleted: async result => { await reporter().complete(result.text || EMPTY_TURN_TEXT).catch(report); },
+        onCompleted: async result => { delivery = reporter().complete(result.text || EMPTY_TURN_TEXT).catch(report); },
         onFailed: async () => {
-          await reporter().fail(`Pi не завершив запит. Ідентифікатор Slack: ${message.eventId}`).catch(report);
+          delivery ??= reporter().fail(`Pi не завершив запит. Ідентифікатор Slack: ${message.eventId}`).catch(report);
         },
       });
     } catch {
       this.logger.warn("slack_message_failed", { agentId: this.config.agentId, eventId: message.eventId });
     } finally {
+      // Pi is free for the next request once its final is staged, regardless of Slack latency.
+      await delivery;
       if (live) { await live.close(); this.#reporters.delete(live); }
     }
   }

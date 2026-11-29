@@ -13,7 +13,9 @@ The same configured Pi process handles Slack and `pi-team chat` requests. It doe
 ## What Slack shows
 
 - **Pi’s public text** (progress commentary and final answers) is passed to Slack as native Markdown, without rewriting, redaction, or removal of code fences. Only unusually long text is split at Slack’s 12,000-character limit; a single code block larger than that limit can span multiple messages.
-- **Tool cards** are separate bridge-generated status messages. They show preformatted command previews: approved commands verbatim, recognizable commands with unreviewed arguments omitted. They do not stream raw stdout, arbitrary tool arguments, or private model reasoning.
+- **Working status:** after two seconds the bridge can show Slack's native thread indicator, without posting a placeholder. Tool activity uses at most one card per request, updated in place with the observed stage, elapsed time, tool counts, and the three most recent safe command previews (approved commands verbatim, otherwise abbreviated). It does not show raw stdout, arbitrary tool arguments, or private model reasoning. Channel reviews by a manager remain reply-only.
+- **Final replies:** the bridge persists the answer before releasing the Pi queue. Slack delivers the original commentary before the final; outdated progress edits don't hold it up. Oversized tmux results are read from the same-account private receipt instead of being clipped.
+- **Native streaming pilot:** `slack.nativeDmStreaming: true` opts a worker's DMs into native `startStream` / `appendStream` / `stopStream` for finals longer than 1,200 characters. It delivers chunks of already-settled public text, not live model deltas. Short answers, channels and manager reviews use ordinary Markdown.
 - Formatting applies to new messages; an agent restart does not modify previously posted messages.
 
 ## Operations
