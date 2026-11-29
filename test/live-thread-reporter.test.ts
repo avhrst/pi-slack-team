@@ -20,10 +20,13 @@ describe("in-thread Slack progress", () => {
   it("posts in the source thread, updates a step in place, and stages one final", async () => {
     vi.useFakeTimers();
     const { reporter, postMessage, update, stageFinal, deliver } = fixture();
-    reporter.record({ type: "agent_progress", text: "Перевіряю" });
+    const note = "\n## Перевіряю\n\n`systemctl is-active sshd`\n\n```bash\n  node --version\n```\n";
+    reporter.record({ type: "agent_progress", text: note });
     reporter.record(start);
     await vi.advanceTimersByTimeAsync(260);
     expect(postMessage.mock.calls.map(([request]) => request.thread_ts)).toEqual(["1.1", "1.1"]);
+    expect(postMessage.mock.calls[0]?.[0]).toMatchObject({ markdown_text: note, link_names: false });
+    expect(postMessage.mock.calls[0]?.[0]).not.toHaveProperty("text");
     const codeBlock = expect.objectContaining({ type: "rich_text", elements: expect.arrayContaining([
       { type: "rich_text_preformatted", elements: [{ type: "text", text: "uptime" }] },
     ]) });

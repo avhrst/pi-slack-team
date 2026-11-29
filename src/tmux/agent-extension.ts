@@ -10,6 +10,7 @@ import { EMPTY_TURN_TEXT } from "../pi/turn-text.js";
 import { RunEventWindow } from "./event-window.js";
 import { deadlineAfter, deadlineExpired, earliestDeadline } from "./deadline.js";
 import { PUBLIC_PROGRESS_GUIDANCE, publicProgressEvent } from "../pi/activity-progress.js";
+import { splitSlackMarkdown } from "../slack/markdown-parts.js";
 import { TmuxMailbox, bufferName, tmuxSocketPath } from "./mailbox.js";
 import { requestPrompt, runRequestSchema, type RunRequest, type RunResult } from "./protocol.js";
 import { prepareManagedLocalChild, registerManagedChildCeiling } from "./subagents.js";
@@ -42,7 +43,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     const tools = pi.getActiveTools?.() ?? [];
     if (childToolsReady() && !tools.includes("subagent")) pi.setActiveTools([...tools, "subagent"]);
   };
-  const events = new RunEventWindow(16, 6);
+  const events = new RunEventWindow(16);
   let publication: Promise<void> = Promise.resolve();
   let dirty = false;
   const localQueue: string[] = [];
@@ -333,7 +334,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
   pi.on("message_end", (event) => {
     if (!active || event.message.role !== "assistant") return;
     const progress = publicProgressEvent(event.message);
-    if (progress) record(progress);
+    if (progress) for (const text of splitSlackMarkdown(progress.text)) record({ type: progress.type, text });
     lastText = event.message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
     if (["error", "aborted"].includes(event.message.stopReason)) {
       lastError = event.message.errorMessage ?? "Pi turn failed or was aborted.";

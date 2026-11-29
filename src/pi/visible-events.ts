@@ -1,4 +1,3 @@
-import { compactProgressText } from "./activity-progress.js";
 import type { PiEvent } from "./events.js";
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -32,9 +31,8 @@ export function visibleEvent(event: PiEvent): PiEvent | undefined {
     if (type === "tool_execution_end") visible.isError = event.isError === true;
     return visible;
   }
-  if (event.type === "agent_progress" && typeof event.text === "string") {
-    const text = compactProgressText(event.text);
-    if (text) return { type: event.type, text };
+  if (event.type === "agent_progress" && typeof event.text === "string" && event.text.trim()) {
+    return { type: event.type, text: event.text };
   }
   if (["agent_waiting", "agent_resumed", "compaction_start", "auto_retry_start"].includes(event.type)) return { type: event.type };
   return undefined;

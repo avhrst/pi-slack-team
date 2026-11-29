@@ -1,9 +1,8 @@
 import type { WebClient } from "@slack/web-api";
 import { createHash } from "node:crypto";
-import { compactProgressText, publicProgressEvent, toolActivity } from "../pi/activity-progress.js";
+import { publicProgressEvent, toolActivity } from "../pi/activity-progress.js";
 import type { PiEvent } from "../pi/events.js";
 import { localChildProfiles } from "../tmux/subagents.js";
-import { chunkSlackText } from "./chunk-text.js";
 import { commandPreview } from "./command-preview.js";
 import type { SlackDeliveryQueue } from "./delivery-queue.js";
 import type { SlackFinalFormat } from "./final-outbox.js";
@@ -25,15 +24,8 @@ function stepTitle(name: unknown, args?: unknown): string {
   return `🔧 ${toolActivity(name)}`;
 }
 
-function publicNote(value: string): string {
-  return compactProgressText(value
-    .replace(/`([^`\n]+)`/gu, (_match, inline: string) => /^[\w.-]{1,64}$/u.test(inline) ? inline : "[технічний фрагмент приховано]")
-    .replace(/\[([^\]\n]+)\]\(https?:\/\/[^)\s]+\)/gu, "$1")
-    .replace(/https?:\/\/[^\s<>]+/giu, "[посилання]"));
-}
-
 export function renderSlackWorkProgress(entry: SlackWorkProgressEntry): string {
-  if (entry.kind === "note") return escapeSlackText(entry.text);
+  if (entry.kind === "note") return entry.text;
   const heading = escapeSlackText(`${stepStatus[entry.status]} · ${entry.title}`);
   const code = entry.code ? `\n\`\`\`\n${escapeSlackText(entry.code)}\n\`\`\`` : "";
   return `${heading}${code}${entry.detail ? `\n${escapeSlackText(entry.detail)}` : ""}`;
@@ -70,10 +62,7 @@ export class SlackWorkProgress {
       const note = publicProgressEvent(event.message);
       return note ? this.record(note) : undefined;
     }
-    if (["agent_progress", "public_notice"].includes(event.type) && typeof event.text === "string") {
-      const text = publicNote(event.text);
-      if (text) return this.#note(`${event.type === "public_notice" ? "ℹ️" : "💬"} ${text}`);
-    }
+    if (event.type === "agent_progress" && typeof event.text === "string" && event.text.trim()) return this.#note(event.text);
     if (event.type === "agent_waiting") return this.#note("⏸️ Очікую на вашу відповідь у Slack.");
     if (event.type === "agent_resumed") return this.#note("▶️ Продовжую роботу.");
     if (event.type === "compaction_start") return this.#note("🗂️ Упорядковую накопичений контекст.");
@@ -163,7 +152,7 @@ export class SlackLiveThreadReporter {
   }
 
   fail(text: string): Promise<void> {
-    return this.#finish([`🛑 ${escapeSlackText(publicNote(text) || "Запит перервано.")}`], "text");
+    return this.#finish([`🛑 ${escapeSlackText(text || "Запит перервано.")}`], "text");
   }
 
   async close(): Promise<void> {
@@ -195,22 +184,19 @@ export class SlackLiveThreadReporter {
     while (this.#pending.size && !this.#abort.signal.aborted) {
       const entries = [...this.#pending.values()];
       this.#pending.clear();
-      let notes: string[] = [];
       for (const entry of entries) {
         if (this.#abort.signal.aborted) return;
-        if (entry.kind === "note") { notes.push(renderSlackWorkProgress(entry)); continue; }
-        await this.#sendNotes(notes);
-        notes = [];
-        await this.#writeCard(entry).catch(error => this.#error(error));
+        if (entry.kind === "note") await this.#sendNote(entry.text).catch(error => this.#error(error));
+        else await this.#writeCard(entry).catch(error => this.#error(error));
       }
-      await this.#sendNotes(notes);
     }
   }
 
-  async #sendNotes(notes: string[]): Promise<void> {
-    if (!notes.length) return;
-    for (const text of chunkSlackText(notes.join("\n\n"), 3_500)) {
-      await this.#post(text).catch(error => this.#error(error));
+  async #sendNote(original: string): Promise<void> {
+    const { client, channel, queue, threadTs } = this.options;
+    for (const markdown_text of splitSlackMarkdown(original)) {
+      await queue.send("post", () => client.chat.postMessage({ channel, thread_ts: threadTs, markdown_text,
+        link_names: false, unfurl_links: false, unfurl_media: false }), this.#abort.signal, true);
     }
   }
 

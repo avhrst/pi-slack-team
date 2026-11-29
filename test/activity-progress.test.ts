@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactProgressText, publicProgressEvent } from "../src/pi/activity-progress.js";
+import { publicProgressEvent } from "../src/pi/activity-progress.js";
 import { visibleEvent } from "../src/pi/visible-events.js";
 
 describe("public progress", () => {
@@ -11,11 +11,11 @@ describe("public progress", () => {
       .toEqual({ type: "agent_progress", text: "Перевіряю журнал" });
   });
 
-  it("bounds notes and redacts technical blocks and secrets", () => {
-    const note = compactProgressText(`Перевірка \x1b[33m\`\`\`bash\nPRIVATE_COMMAND\n\`\`\` token=PRIVATE_TOKEN ${"довгий текст ".repeat(80)}`, 100);
-    expect(note.length).toBeLessThanOrEqual(100);
-    expect(note).not.toMatch(/PRIVATE|\[33m/u);
-    expect(note).toContain("секрет приховано");
+  it("keeps the original public text, including technical details and fenced Markdown", () => {
+    const text = "\n## Хід роботи\n`systemctl status sshd` · [опис](https://example.test/docs)\n\n```bash\n  systemctl status sshd\n```\n";
+    const event = publicProgressEvent({ role: "assistant", content: [{ type: "text", text }, { type: "toolCall" }] });
+    expect(event).toEqual({ type: "agent_progress", text });
+    expect(visibleEvent(event!)).toEqual(event);
   });
 
   it("the mailbox cannot forward assistant snapshots, private task details or subagent stdout", () => {
