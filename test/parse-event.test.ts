@@ -75,7 +75,7 @@ describe("Slack event parsing", () => {
     });
   });
 
-  it("leaves explicit mentions to the app mention listener", () => {
+  it("preserves mention metadata for routing channel events", () => {
     expect(
       parseChannelMessageEvent(
         body,
@@ -85,9 +85,8 @@ describe("Slack event parsing", () => {
           ts: "123.456",
           text: "<@UBOT> please investigate",
         },
-        "UBOT",
       ),
-    ).toBeUndefined();
+    ).toMatchObject({ mentionedUserIds: ["UBOT"], text: "<@UBOT> please investigate" });
   });
 
   it("parses channel mentions and removes only the agent mention", () => {

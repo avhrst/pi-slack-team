@@ -1,6 +1,6 @@
 import type { PiEvent } from "../pi/events.js";
 
-export interface SequencedEvent {
+interface SequencedEvent {
   sequence: number;
   event: PiEvent;
 }
@@ -14,7 +14,7 @@ export class RunEventWindow {
   #events: SequencedEvent[] = [];
   #sequence = 0;
 
-  constructor(readonly limit = 16, readonly milestoneLimit = 0) {}
+  constructor(private readonly limit = 16) {}
 
   get events(): readonly SequencedEvent[] {
     return this.#events;
@@ -40,11 +40,6 @@ export class RunEventWindow {
         item.event.type !== "tool_execution_update" || item.event.toolCallId !== event.toolCallId);
     }
     this.#events.push({ sequence: ++this.#sequence, event });
-    if (this.milestoneLimit > 0) {
-      while (this.#events.filter((item) => item.event.type === "agent_progress").length > this.milestoneLimit) {
-        this.#events.splice(this.#events.findIndex((item) => item.event.type === "agent_progress"), 1);
-      }
-    }
   }
 
   reset(): void {

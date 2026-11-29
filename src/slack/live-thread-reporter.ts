@@ -10,8 +10,8 @@ import { splitSlackMarkdown } from "./markdown-parts.js";
 import { escapeSlackText } from "./mrkdwn.js";
 import { deploymentSnapshot, type DeploymentSnapshot } from "./pi-progress.js";
 
-export interface SlackWorkStep { kind: "step"; id: string; title: string; status: "in_progress" | "complete" | "error"; detail: string; code?: string }
-export type SlackWorkProgressEntry = { kind: "note"; text: string } | SlackWorkStep;
+interface SlackWorkStep { kind: "step"; id: string; title: string; status: "in_progress" | "complete" | "error"; detail: string; code?: string }
+type SlackWorkProgressEntry = { kind: "note"; text: string } | SlackWorkStep;
 const stepStatus = { in_progress: "⚙️ Виконується", complete: "✅ Завершено", error: "⚠️ Крок із помилкою або непідтвердженим результатом" } as const;
 
 function stepTitle(name: unknown, args?: unknown): string {
@@ -62,7 +62,10 @@ export class SlackWorkProgress {
       const note = publicProgressEvent(event.message);
       return note ? this.record(note) : undefined;
     }
-    if (event.type === "agent_progress" && typeof event.text === "string" && event.text.trim()) return this.#note(event.text);
+    if (event.type === "agent_progress" && typeof event.text === "string" && event.text.trim()) {
+      // Identical adjacent text may be distinct commentary or two fragments of a long message.
+      return { kind: "note", text: event.text };
+    }
     if (event.type === "agent_waiting") return this.#note("⏸️ Очікую на вашу відповідь у Slack.");
     if (event.type === "agent_resumed") return this.#note("▶️ Продовжую роботу.");
     if (event.type === "compaction_start") return this.#note("🗂️ Упорядковую накопичений контекст.");

@@ -54,19 +54,19 @@ describe("RunEventWindow", () => {
   });
 
   it("preserves public milestones separately while retaining start/end events over updates", () => {
-    const window = new RunEventWindow(4, 2);
+    const window = new RunEventWindow(4);
     for (let i = 0; i < 5; i++) window.push({ type: "agent_progress", text: `Phase ${i}` });
     window.push({ type: "tool_execution_start", toolCallId: "a" });
     for (let i = 0; i < 40; i++) window.push({ type: "tool_execution_update", toolCallId: "a", partialResult: i });
     window.push({ type: "tool_execution_end", toolCallId: "a" });
     window.push({ type: "tool_execution_start", toolCallId: "b" });
     window.push({ type: "tool_execution_end", toolCallId: "b" });
-    expect(window.events.filter(item => item.event.type === "agent_progress").map(item => item.event.text)).toEqual(["Phase 3", "Phase 4"]);
+    expect(window.events.filter(item => item.event.type === "agent_progress").map(item => item.event.text)).toEqual(["Phase 0", "Phase 1", "Phase 2", "Phase 3", "Phase 4"]);
     expect(window.events.filter(item => item.event.type !== "agent_progress").map(item => item.event.type)).toEqual([
       "tool_execution_start", "tool_execution_update", "tool_execution_end", "tool_execution_start", "tool_execution_end",
     ]);
     expect(window.events.map(item => item.sequence)).toEqual([...window.events.map(item => item.sequence)].sort((a, b) => a - b));
-    expect(window.events).toHaveLength(7);
+    expect(window.events).toHaveLength(10);
   });
 
   it("restarts sequences for a new run", () => {

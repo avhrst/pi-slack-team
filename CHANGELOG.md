@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Forward Pi's public commentary and final replies as native Slack Markdown, preserving code fences, links, and whitespace in the payload. Show separate command previews in preformatted blocks.
+- Keep repeated commentary intact. When delivery metadata is missing and a matching Markdown send is plausible, leave the reply queued instead of risking a duplicate.
+- Remove the retired Slack text converter, unused direct dependency, and obsolete routing hooks.
+
 ## 1.0.0
 
 ### Breaking changes

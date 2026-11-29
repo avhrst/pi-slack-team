@@ -45,6 +45,15 @@ describe("in-thread Slack progress", () => {
     expect(stageFinal).toHaveBeenCalledExactlyOnceWith([original], "markdown");
   });
 
+  it("does not drop consecutive identical Pi commentary", async () => {
+    const { reporter, postMessage } = fixture();
+    const original = "```bash\n  node --version\n```\n";
+    reporter.record({ type: "agent_progress", text: original });
+    reporter.record({ type: "agent_progress", text: original });
+    await reporter.complete("Final");
+    expect(postMessage.mock.calls.map(([request]) => request.markdown_text)).toEqual([original, original]);
+  });
+
   it("falls back to plain text only after Slack explicitly rejects a card", async () => {
     const { reporter, postMessage } = fixture();
     postMessage.mockRejectedValueOnce({ data: { error: "invalid_blocks" } });

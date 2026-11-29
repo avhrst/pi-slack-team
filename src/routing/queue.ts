@@ -1,24 +1,14 @@
-export class KeyedSerialQueue {
-  readonly #tails = new Map<string, Promise<void>>();
+/** A bridge has exactly one Pi process, so it needs only one FIFO lane. */
+export class SerialQueue {
+  #tail: Promise<unknown> | undefined;
 
-  isPending(key: string): boolean {
-    return this.#tails.has(key);
-  }
+  get pending(): boolean { return this.#tail !== undefined; }
 
-  async run<T>(key: string, operation: () => Promise<T>): Promise<T> {
-    const predecessor = this.#tails.get(key) ?? Promise.resolve();
-    let release: (() => void) | undefined;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    this.#tails.set(key, current);
-
-    await predecessor.catch(() => undefined);
-    try {
-      return await operation();
-    } finally {
-      release?.();
-      if (this.#tails.get(key) === current) this.#tails.delete(key);
-    }
+  async run<T>(operation: () => Promise<T>): Promise<T> {
+    const predecessor = this.#tail;
+    const task = Promise.resolve(predecessor).catch(() => undefined).then(operation);
+    this.#tail = task;
+    try { return await task; }
+    finally { if (this.#tail === task) this.#tail = undefined; }
   }
 }

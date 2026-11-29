@@ -4,18 +4,15 @@ import type { PiEvent } from "../pi/events.js";
 import type { PiTurnResult } from "../pi/turn-types.js";
 import type { Registry } from "../storage/registry.js";
 import { conversationKey, type IncomingSlackMessage } from "./chat-key.js";
-import { KeyedSerialQueue } from "./queue.js";
+import { SerialQueue } from "./queue.js";
 
-export type MessageDisposition =
+type MessageDisposition =
   | { type: "ignored"; reason: string }
   | { type: "duplicate" }
   | { type: "completed"; result: PiTurnResult };
 
-export interface SlackTurnRoute { threadTs: string; review: boolean }
-
-export interface MessageHooks {
-  onQueued?: (context: SlackTurnRoute & { waiting: boolean }) => Promise<void>;
-  onAccepted?: (context: SlackTurnRoute) => Promise<void>;
+interface MessageHooks {
+  onQueued?: (context: { threadTs: string; review: boolean; waiting: boolean }) => Promise<void>;
   preparePrompt?: (context: { review: boolean; afterTs?: string }) => Promise<string | { text: string; contextThroughTs?: string }>;
   onPiEvent?: (event: PiEvent) => void;
   onCompleted?: (result: PiTurnResult) => Promise<void>;
@@ -30,7 +27,7 @@ export interface PiPromptRunner {
 /** An app can call only its own runner. Roles affect channel routing, not transport. */
 export class ChatService {
   readonly #allowedUsers: Set<string>;
-  readonly #queue = new KeyedSerialQueue();
+  readonly #queue = new SerialQueue();
 
   constructor(readonly config: AgentConfig, readonly registry: Registry, readonly runner: PiPromptRunner, readonly logger: Logger) {
     this.#allowedUsers = new Set(config.slack.allowedUserIds);
@@ -46,18 +43,15 @@ export class ChatService {
     const review = this.config.role === "manager" && shared;
     // Managers never take ownership of worker threads, even after being tagged.
     if (message.kind === "app-mention" && !review) this.registry.engageThread(key);
-    const route = { threadTs: key.threadTs, review };
-    const lane = this.config.agentId;
-    const waiting = this.#queue.isPending(lane);
-    const queued = Promise.resolve().then(() => hooks.onQueued?.({ ...route, waiting })).catch((error: unknown) => {
+    const waiting = this.#queue.pending;
+    const queued = Promise.resolve().then(() => hooks.onQueued?.({ threadTs: key.threadTs, review, waiting })).catch((error: unknown) => {
       this.logger.warn("slack_queue_ack_failed", { agentId: this.config.agentId, eventId: message.eventId, error });
     });
-    return this.#queue.run(lane, async () => {
+    return this.#queue.run(async () => {
       await queued;
       const existing = this.registry.getConversation(key);
       if (!shared && existing && existing.ownerUserId !== message.userId) return { type: "ignored", reason: "conversation-owner-mismatch" };
       try {
-        await hooks.onAccepted?.(route);
         const afterTs = review ? undefined : this.registry.threadState(key).contextTs;
         const prepared = await hooks.preparePrompt?.({ review, ...(afterTs ? { afterTs } : {}) }) ?? message.text;
         const result = await this.runner.prompt(key, existing?.ownerUserId ?? message.userId,

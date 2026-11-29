@@ -63,6 +63,21 @@ describe("Slack final outbox", () => {
     } finally { f.close(); }
   });
 
+  it("does not resend rendered Markdown when Slack IDs are missing and the clock is slightly behind", async () => {
+    const f = fixture();
+    try {
+      const before = f.open();
+      f.post.mockRejectedValueOnce(new Error("lost acknowledgement"));
+      await expect(before.stage("skew", "D1", "123.456", ["**original**"], "markdown")()).rejects.toThrow("queued");
+      const ts = String((f.pending("skew")!.attempted_at! - 750) / 1000);
+      const after = f.restart();
+      f.replies.mockResolvedValueOnce({ ok: true, messages: [{ ts, user: "UBOT", text: "*original*" }] });
+      await after.retryDue();
+      expect(f.pending("skew")).toBeDefined();
+      expect(f.post).toHaveBeenCalledOnce();
+    } finally { f.close(); }
+  });
+
   it("does not resend after an ambiguous failure when history cannot be read", async () => {
     const f = fixture();
     try {

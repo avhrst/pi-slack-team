@@ -10,6 +10,12 @@ Slack app → human/team/app authorization → this agent's queue
 
 The same configured Pi process handles Slack and `pi-team chat` requests. It does not enqueue work on another agent. The mailbox is exchanged without inserting user text into a command line, sending tmux keystrokes, or sharing tmux sockets. Heartbeats and correlated results prevent a stale or different Pi process from satisfying a request. Receipts prevent replay of interrupted work. Progress is transient; final responses use the SQLite outbox and never rerun Pi to repair delivery. If an ambiguous send cannot be verified against Slack, the reply stays queued rather than being posted twice.
 
+## What Slack shows
+
+- **Pi’s public text** (progress commentary and final answers) is passed to Slack as native Markdown, without rewriting, redaction, or removal of code fences. Only unusually long text is split at Slack’s 12,000-character limit; a single code block larger than that limit can span multiple messages.
+- **Tool cards** are separate bridge-generated status messages. They show preformatted command previews: approved commands verbatim, recognizable commands with unreviewed arguments omitted. They do not stream raw stdout, arbitrary tool arguments, or private model reasoning.
+- Formatting applies to new messages; an agent restart does not modify previously posted messages.
+
 ## Operations
 
 ```sh

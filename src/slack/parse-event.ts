@@ -134,17 +134,10 @@ export function parseMessageEvent(
 export function parseChannelMessageEvent(
   bodyValue: unknown,
   eventValue: unknown,
-  botUserId?: string,
 ): IncomingSlackMessage | undefined {
-  // The app_mention listener handles explicit requests and strips the mention.
-  // Checked on the raw text: a typed `&lt;@U…&gt;` is not a mention.
-  const message = parseEvent(
-    bodyValue,
-    eventValue,
-    "channel-message",
-    (text) =>
-      botUserId && text.includes(`<@${botUserId}>`) ? undefined : text,
-  );
+  // Keep mentions for the thread cache; SlackBridge routes explicit mentions
+  // only through its app_mention listener.
+  const message = parseEvent(bodyValue, eventValue, "channel-message");
   if (
     !message ||
     !["channel", "group"].includes(message.channelType) ||

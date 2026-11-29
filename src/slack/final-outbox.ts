@@ -6,6 +6,7 @@ import type { SlackDeliveryQueue } from "./delivery-queue.js";
 const EVENT_TYPE = "pi_team_final";
 const RETRY_MS = 30_000;
 const PAGE_LIMIT = 25;
+const SLACK_CLOCK_SKEW_MS = 5_000;
 export type SlackFinalFormat = "text" | "markdown";
 
 export class SlackFinalOutbox {
@@ -135,8 +136,10 @@ export class SlackFinalOutbox {
           if (message.user === botUser) return true;
           if (!message.user) unmarkedMatch = true;
         }
+        // Slack may render Markdown into different text and omit metadata.
+        // A plausible bot reply near the send is not proof that we can repost.
         if (!payload?.send_id && message.ts !== row.thread && (!message.user || message.user === botUser) &&
-            (message.text === text || (markdown && Number(message.ts) >= row.attempted_at! / 1000))) unmarkedMatch = true;
+            (message.text === text || (markdown && Number(message.ts) >= (row.attempted_at! - SLACK_CLOCK_SKEW_MS) / 1000))) unmarkedMatch = true;
       }
       cursor = result.response_metadata?.next_cursor?.trim();
       if (!cursor && !result.has_more && !unmarkedMatch) return false;
