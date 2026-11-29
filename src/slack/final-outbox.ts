@@ -6,6 +6,7 @@ import type { SlackDeliveryQueue } from "./delivery-queue.js";
 const EVENT_TYPE = "pi_team_final";
 const RETRY_MS = 30_000;
 const PAGE_LIMIT = 25;
+export type SlackFinalFormat = "text" | "markdown";
 
 export class SlackFinalOutbox {
   readonly #active = new Map<string, Promise<void>>();
@@ -24,12 +25,14 @@ export class SlackFinalOutbox {
     private readonly now = Date.now,
   ) {}
 
-  stage(id: string, channel: string, thread: string, parts: string[]): () => Promise<void> {
+  stage(id: string, channel: string, thread: string, parts: string[], format: SlackFinalFormat = "text"): () => Promise<void> {
     if (!parts.length) return async () => {};
     // A live turn can finish its progress stream before ordinary delivery. The
     // persisted row is already recoverable if the process dies during that flush.
     id = `${this.scope}:${id}`;
-    this.registry.stageSlackFinal(id, this.scope, channel, thread, parts, this.now() + RETRY_MS);
+    // Existing rows are plain string arrays and retain their original format.
+    const payload = format === "markdown" ? { format, parts } : parts;
+    this.registry.stageSlackFinal(id, this.scope, channel, thread, payload, this.now() + RETRY_MS);
     this.#staged.add(id);
     return () => {
       this.#staged.delete(id);
@@ -71,13 +74,15 @@ export class SlackFinalOutbox {
 
   async #deliver(id: string): Promise<void> {
     for (let row = this.registry.pendingSlackFinal(id); row; row = this.registry.pendingSlackFinal(id)) {
-      const parts = JSON.parse(row.parts) as string[];
+      const payload = JSON.parse(row.parts) as string[] | { format: "markdown"; parts: string[] };
+      const markdown = !Array.isArray(payload) && payload.format === "markdown";
+      const parts = Array.isArray(payload) ? payload : payload.parts;
       const text = parts[row.part];
       if (text === undefined) throw new Error("Invalid pending Slack final");
       const sendId = createHash("sha256").update(`${id}:${row.part}`).digest("hex");
       let knownRejected = false;
       try {
-        if (row.attempted_at !== null && await this.#find(row, sendId, text)) {
+        if (row.attempted_at !== null && await this.#find(row, sendId, text, markdown)) {
           this.registry.advanceSlackFinal(id, row.part + 1 === parts.length, this.now());
           continue;
         }
@@ -88,9 +93,10 @@ export class SlackFinalOutbox {
           this.registry.markSlackFinalAttempt(id, this.now());
           try {
             return await this.client.chat.postMessage({
-              channel: row!.channel, thread_ts: row!.thread, text,
+              channel: row!.channel, thread_ts: row!.thread,
+              ...(markdown ? { markdown_text: text } : { text }),
               metadata: { event_type: EVENT_TYPE, event_payload: { send_id: sendId } },
-              unfurl_links: false, unfurl_media: false,
+              link_names: false, unfurl_links: false, unfurl_media: false,
             });
           } catch (error) {
             const value = error as { code?: string; statusCode?: number; data?: { error?: string } };
@@ -110,7 +116,7 @@ export class SlackFinalOutbox {
     }
   }
 
-  async #find(row: SlackFinalRow, sendId: string, text: string): Promise<boolean> {
+  async #find(row: SlackFinalRow, sendId: string, text: string, markdown: boolean): Promise<boolean> {
     const oldest = ((row.attempted_at! - 60_000) / 1000).toFixed(6);
     let cursor: string | undefined;
     let unmarkedMatch = false;
@@ -129,7 +135,8 @@ export class SlackFinalOutbox {
           if (message.user === botUser) return true;
           if (!message.user) unmarkedMatch = true;
         }
-        if (!payload?.send_id && message.text === text && message.ts !== row.thread && (!message.user || message.user === botUser)) unmarkedMatch = true;
+        if (!payload?.send_id && message.ts !== row.thread && (!message.user || message.user === botUser) &&
+            (message.text === text || (markdown && Number(message.ts) >= row.attempted_at! / 1000))) unmarkedMatch = true;
       }
       cursor = result.response_metadata?.next_cursor?.trim();
       if (!cursor && !result.has_more && !unmarkedMatch) return false;

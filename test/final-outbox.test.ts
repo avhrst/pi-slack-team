@@ -44,6 +44,25 @@ describe("Slack final outbox", () => {
     } finally { f.close(); }
   });
 
+  it("recovers native Markdown from SQLite and keeps its bytes and delivery identity", async () => {
+    const f = fixture();
+    try {
+      const original = "\n```js\n  f<T>(a && b);\n```\n";
+      const before = f.open();
+      f.post.mockRejectedValueOnce(new Error("lost acknowledgement"));
+      await expect(before.stage("raw", "D1", "123.456", [original], "markdown")()).rejects.toThrow("queued");
+      const first = f.post.mock.calls[0]![0];
+      expect(first).toMatchObject({ markdown_text: original, link_names: false });
+      expect(first).not.toHaveProperty("text");
+      expect(f.pending("raw")?.parts).toBe(JSON.stringify({ format: "markdown", parts: [original] }));
+      const after = f.restart();
+      f.replies.mockResolvedValueOnce({ ok: true, messages: [{ ts: "123.457", user: "UBOT", text: "Slack rendered it differently", metadata: first.metadata }] });
+      await after.retryDue();
+      expect(f.pending("raw")).toBeUndefined();
+      expect(f.post).toHaveBeenCalledOnce();
+    } finally { f.close(); }
+  });
+
   it("does not resend after an ambiguous failure when history cannot be read", async () => {
     const f = fixture();
     try {

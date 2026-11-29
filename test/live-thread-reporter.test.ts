@@ -7,7 +7,7 @@ function fixture() {
   const update = vi.fn<(request: Record<string, unknown>) => Promise<{ ok: boolean }>>(async () => ({ ok: true }));
   const onError = vi.fn();
   const deliver = vi.fn(async () => {});
-  const stageFinal = vi.fn<(parts: string[]) => typeof deliver>(() => deliver);
+  const stageFinal = vi.fn<(parts: string[], format: "text" | "markdown") => typeof deliver>(() => deliver);
   const reporter = new SlackLiveThreadReporter({ client: { chat: { postMessage, update } }, queue: new SlackDeliveryQueue(0),
     channel: "C-channel", threadTs: "1.1", onError, stageFinal });
   return { reporter, postMessage, update, stageFinal, deliver, onError };
@@ -31,8 +31,15 @@ describe("in-thread Slack progress", () => {
     reporter.record(end);
     await Promise.all([reporter.complete("Answer"), reporter.complete("Duplicate")]);
     expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ts: "1.2", text: expect.stringContaining("Завершено"), blocks: [codeBlock] }));
-    expect(stageFinal).toHaveBeenCalledExactlyOnceWith(["Answer"]);
+    expect(stageFinal).toHaveBeenCalledExactlyOnceWith(["Answer"], "markdown");
     expect(deliver).toHaveBeenCalledOnce();
+  });
+
+  it("passes Pi Markdown through exactly, with code fence language and whitespace", async () => {
+    const { reporter, stageFinal } = fixture();
+    const original = "\n## Заголовок\n\n**bold**\n\n```ts\n  f<T>(a && b);\n```\n\n";
+    await reporter.complete(original);
+    expect(stageFinal).toHaveBeenCalledExactlyOnceWith([original], "markdown");
   });
 
   it("falls back to plain text only after Slack explicitly rejects a card", async () => {

@@ -57,16 +57,19 @@ afterEach(async () => {
 
 describe("Slack to its own Pi", () => {
   it("replies to a DM in its source thread and never creates another root", async () => {
+    const markdown = "\n## Answer\n\n```bash\n  echo '<x>' && uptime\n```\n";
     const prompt = vi.fn<PiPromptRunner["prompt"]>(async (_key, _user, _text, progress) => {
       progress?.({ type: "tool_execution_start", toolName: "bash", toolCallId: "check", args: { command: "uptime" } });
-      return result();
+      return result(markdown);
     });
     await setup(prompt);
     await deliver(route("message", "Ev1"));
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(slack.post.mock.calls.every(([x]) => x.channel === "D01" && x.thread_ts === "1.1")).toBe(true);
     expect(slack.post.mock.calls.map(([x]) => x.text).join(" ")).toContain("uptime");
-    expect(slack.post).toHaveBeenLastCalledWith(expect.objectContaining({ text: "answer", thread_ts: "1.1", metadata: expect.objectContaining({ event_type: "pi_team_final" }) }));
+    expect(slack.post).toHaveBeenLastCalledWith(expect.objectContaining({ markdown_text: markdown, thread_ts: "1.1", link_names: false,
+      metadata: expect.objectContaining({ event_type: "pi_team_final" }) }));
+    expect(slack.post.mock.calls.at(-1)?.[0]).not.toHaveProperty("text");
   });
 
   it("consumes the app_mention event once and does not answer a tag to a different bot", async () => {

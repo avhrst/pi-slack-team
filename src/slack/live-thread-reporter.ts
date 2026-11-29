@@ -1,14 +1,15 @@
 import type { WebClient } from "@slack/web-api";
 import { createHash } from "node:crypto";
-import { stripVTControlCharacters } from "node:util";
 import { compactProgressText, publicProgressEvent, toolActivity } from "../pi/activity-progress.js";
 import type { PiEvent } from "../pi/events.js";
 import { localChildProfiles } from "../tmux/subagents.js";
 import { chunkSlackText } from "./chunk-text.js";
 import { commandPreview } from "./command-preview.js";
 import type { SlackDeliveryQueue } from "./delivery-queue.js";
+import type { SlackFinalFormat } from "./final-outbox.js";
+import { splitSlackMarkdown } from "./markdown-parts.js";
 import { escapeSlackText } from "./mrkdwn.js";
-import { deploymentSnapshot, toSlackMrkdwn, type DeploymentSnapshot } from "./pi-progress.js";
+import { deploymentSnapshot, type DeploymentSnapshot } from "./pi-progress.js";
 
 export interface SlackWorkStep { kind: "step"; id: string; title: string; status: "in_progress" | "complete" | "error"; detail: string; code?: string }
 export type SlackWorkProgressEntry = { kind: "note"; text: string } | SlackWorkStep;
@@ -128,7 +129,7 @@ interface ReporterOptions {
   channel: string;
   threadTs: string;
   onError: (error: unknown) => void;
-  stageFinal: (parts: string[]) => () => Promise<void>;
+  stageFinal: (parts: string[], format: SlackFinalFormat) => () => Promise<void>;
 }
 
 /** Progress is transient; only the final (or failure) is staged durably. */
@@ -156,11 +157,13 @@ export class SlackLiveThreadReporter {
   }
 
   complete(text: string): Promise<void> {
-    return this.#finish(toSlackMrkdwn(stripVTControlCharacters(text.trim())) || "Агент завершив запит без текстової відповіді.");
+    // Slack renders the existing Markdown; do not rewrite Pi's answer.
+    if (!text.trim()) return this.#finish(["Агент завершив запит без текстової відповіді."], "text");
+    return this.#finish(splitSlackMarkdown(text), "markdown");
   }
 
   fail(text: string): Promise<void> {
-    return this.#finish(`🛑 ${escapeSlackText(publicNote(text) || "Запит перервано.")}`);
+    return this.#finish([`🛑 ${escapeSlackText(publicNote(text) || "Запит перервано.")}`], "text");
   }
 
   async close(): Promise<void> {
@@ -171,9 +174,9 @@ export class SlackLiveThreadReporter {
     await this.#draining;
   }
 
-  #finish(text: string): Promise<void> {
+  #finish(parts: string[], format: SlackFinalFormat): Promise<void> {
     this.#final ??= (async () => {
-      const deliver = this.options.stageFinal(chunkSlackText(text));
+      const deliver = this.options.stageFinal(parts, format);
       this.#accepting = false;
       clearTimeout(this.#timer);
       for (const entry of this.#progress.interrupt()) this.#pending.set(entry.id, entry);

@@ -115,7 +115,7 @@ export class SlackBridge {
     const reporter = () => {
       if (!live) {
         live = new SlackLiveThreadReporter({ client: this.#client, queue: this.#delivery, channel, threadTs: thread, onError: report,
-          stageFinal: parts => this.#finals.stage(`turn:${message.eventId}`, channel, thread, parts) });
+          stageFinal: (parts, format) => this.#finals.stage(`turn:${message.eventId}`, channel, thread, parts, format) });
         this.#reporters.add(live);
       }
       return live;

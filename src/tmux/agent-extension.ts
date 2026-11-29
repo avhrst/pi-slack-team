@@ -342,7 +342,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
   pi.on("agent_settled", async () => {
     const request = active;
     if (!request) return;
-    await finishActive(request, !lastError, lastError ?? (lastText.trim() || EMPTY_TURN_TEXT));
+    await finishActive(request, !lastError, lastError ?? (lastText.trim() ? lastText : EMPTY_TURN_TEXT));
   });
   const noSwitch = () => {
     context.ui.notify("Managed agent uses one persistent session. Session switching/forking is disabled.", "warning");

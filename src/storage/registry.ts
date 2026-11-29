@@ -108,7 +108,7 @@ export class Registry {
       WHERE context_ts IS NULL OR CAST(context_ts AS REAL) < CAST(excluded.context_ts AS REAL)`).run(...keyArgs(key), throughTs);
   }
 
-  stageSlackFinal(id: string, scope: string, channel: string, thread: string, parts: string[], due: number): void {
+  stageSlackFinal(id: string, scope: string, channel: string, thread: string, parts: string[] | { format: "markdown"; parts: string[] }, due: number): void {
     this.#sql("INSERT OR IGNORE INTO slack_finals (id, scope, channel, thread, parts, due) VALUES (?, ?, ?, ?, ?, ?)")
       .run(id, scope, channel, thread, JSON.stringify(parts), due);
   }
