@@ -1,6 +1,6 @@
 {
   "name": "@avhrst/pi-slack-team",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Connect each Slack app directly to its own persistent, Unix-isolated Pi process in tmux.",
   "type": "module",

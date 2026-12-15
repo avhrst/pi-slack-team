@@ -110,6 +110,28 @@ describe("in-thread Slack progress", () => {
     expect(write).toHaveBeenLastCalledWith("D1", "1.1", "active");
   });
 
+  it("keeps processing until both the reply and the last Slack card edit are acknowledged", async () => {
+    vi.useFakeTimers();
+    const { reporter, status, deliver, update } = fixture();
+    const posted = Promise.withResolvers<void>();
+    const edited = Promise.withResolvers<{ ok: boolean }>();
+    deliver.mockReturnValueOnce(posted.promise);
+    update.mockReturnValueOnce(edited.promise);
+    reporter.start();
+    await vi.advanceTimersByTimeAsync(500);
+    const finished = reporter.complete("ready");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(status).toHaveBeenCalledExactlyOnceWith("C-channel", "1.1", "processing");
+    expect(update).not.toHaveBeenCalled();
+    posted.resolve();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(update).toHaveBeenCalledOnce();
+    expect(status).toHaveBeenCalledOnce();
+    edited.resolve({ ok: true });
+    await finished;
+    expect(status).toHaveBeenLastCalledWith("C-channel", "1.1", "active");
+  });
+
   it("edits one preview in place, discards retracted text and delivers the original final once", async () => {
     vi.useFakeTimers();
     const { reporter, postMessage, update, stageFinal } = fixture();
@@ -176,7 +198,7 @@ describe("in-thread Slack progress", () => {
     expect(native.mock.calls.map(([, , text]) => text)).toEqual(["processing", "active"]);
   });
 
-  it("keeps a quick run silent apart from its exact original Markdown", async () => {
+  it("signals a quick request without posting an extra card alongside its exact Markdown", async () => {
     vi.useFakeTimers();
     const { reporter, stageFinal, postMessage, status } = fixture();
     const original = "\n## Заголовок\n\n**bold**\n\n```ts\n  f<T>(a && b);\n```\n\n";
@@ -186,7 +208,7 @@ describe("in-thread Slack progress", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(stageFinal).toHaveBeenCalledExactlyOnceWith([original], "markdown");
     expect(postMessage).not.toHaveBeenCalled();
-    expect(status).not.toHaveBeenCalled();
+    expect(status.mock.calls.map(([, , state]) => state)).toEqual(["processing", "active"]);
   });
 
   it("does not drop consecutive identical Pi commentary or move it after the final", async () => {

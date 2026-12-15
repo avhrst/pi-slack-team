@@ -281,15 +281,22 @@ export class SlackLiveThreadReporter {
     this.#terminal = terminal;
     this.#finishedAt = this.#now();
     this.#stopTimers();
-    const clearing = this.options.status?.clear();
     const final = this.#notes.then(deliver).then(() => { this.#timing.finalMs = this.#now() - (this.#startedAt ?? this.#finishedAt!); });
     const activeCard = this.#cardWrite;
-    this.#final = Promise.allSettled([final, clearing, (async () => {
-      // Only update a previously confirmed card, never create one at completion.
-      await final.catch(() => { this.#terminal = "pending"; });
-      await activeCard;
-      if (this.#cardTs && !this.#stop.signal.aborted) await this.#writeCard(true).catch(error => this.#error(error));
-    })()]).then(async () => { await final; });
+    this.#final = (async () => {
+      try {
+        await final;
+      } catch (error) {
+        this.#terminal = "pending";
+        throw error;
+      } finally {
+        // Slack can leave the spinner visible if active races the last post.
+        // Set it after delivery and the final edit, including on rejected posts.
+        await activeCard;
+        if (this.#cardTs && !this.#stop.signal.aborted) await this.#writeCard(true).catch(error => this.#error(error));
+        await this.options.status?.clear();
+      }
+    })();
     return this.#final;
   }
 

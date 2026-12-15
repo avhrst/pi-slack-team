@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.1.1 — 2026-12-15
+
+- Clear Slack's working indicator after the final response and card update. A previous turn cannot clear a newer turn's indicator.
+
 ## 1.1.0 — 2026-12-15
 
 - Signal acceptance immediately, show queued turns and update a single live card with public Pi text, elapsed time, safe tool previews and validated deployment counts. Refresh quiet cards every 15 seconds.

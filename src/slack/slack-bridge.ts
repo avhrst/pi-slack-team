@@ -61,6 +61,7 @@ export class SlackBridge {
         }
       },
       (channel_id, thread_ts, status) => this.#client.assistant.threads.setStatus({ channel_id, thread_ts, status }),
+      () => this.logger.warn("slack_status_restore_failed", { agentId: config.agentId }),
     );
     const receiver = new SocketModeReceiver({ appToken: credentials.appToken, autoReconnectEnabled: true,
       clientPingTimeout: 5_000, serverPingTimeout: 30_000, logLevel: LogLevel.ERROR });

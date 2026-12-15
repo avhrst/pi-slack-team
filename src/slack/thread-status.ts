@@ -14,7 +14,8 @@ export class SlackThreadStatuses {
   readonly #lanes = new Map<string, StatusLane>();
   readonly #requests = new SlackDeliveryQueue(0);
 
-  constructor(private readonly write: StatusWriter, private readonly fallback?: StatusWriter) {}
+  constructor(private readonly write: StatusWriter, private readonly fallback?: StatusWriter,
+    private readonly onClearFailure?: () => void) {}
 
   close(): void { this.#requests.close(); }
 
@@ -61,7 +62,8 @@ export class SlackThreadStatuses {
         return enqueue(async lane => {
           if (lane.owner !== owner) return;
           delete lane.owner;
-          try { await this.#write(lane, channel, thread, "active"); } catch { /* Best effort on older Slack surfaces. */ }
+          try { await this.#write(lane, channel, thread, "active"); }
+          catch { this.onClearFailure?.(); }
         });
       },
     };
