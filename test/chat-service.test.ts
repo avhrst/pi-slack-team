@@ -6,6 +6,7 @@ import { agentConfigSchema } from "../src/config/schema.js";
 import { createLogger } from "../src/observability/logger.js";
 import type { IncomingSlackMessage } from "../src/routing/chat-key.js";
 import { ChatService } from "../src/routing/chat-service.js";
+import { TurnSteering } from "../src/routing/steering.js";
 import { Registry } from "../src/storage/registry.js";
 
 const cleanup: Array<() => void> = [];
@@ -35,7 +36,7 @@ describe("direct Slack routing", () => {
     await worker.chat.handleMessage(message({ eventId: "Ev3", userId: "UBOB" }));
     await manager.chat.handleMessage(message({ appId: "AMANAGER", eventId: "Ev3" }));
     expect(worker.prompt).toHaveBeenCalledTimes(2);
-    expect(worker.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ appId: "AWORKER", threadTs: "1.0" }), "UBOB", "question", undefined, true, "UBOB", undefined);
+    expect(worker.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ appId: "AWORKER", threadTs: "1.0" }), "UBOB", "question", undefined, true, "UBOB", undefined, expect.any(TurnSteering));
     expect(manager.prompt).not.toHaveBeenCalled();
   });
 
@@ -48,7 +49,7 @@ describe("direct Slack routing", () => {
     await worker.chat.handleMessage(tag);
     await manager.chat.handleMessage({ ...tag, appId: "AMANAGER", kind: "app-mention" }, { preparePrompt: prepare });
     expect(prepare).toHaveBeenCalledExactlyOnceWith({ managerMention: true });
-    expect(manager.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ appId: "AMANAGER", threadTs: "1.0" }), "UALICE", "bounded thread transcript", undefined, true, "UALICE", undefined);
+    expect(manager.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ appId: "AMANAGER", threadTs: "1.0" }), "UALICE", "bounded thread transcript", undefined, true, "UALICE", undefined, expect.any(TurnSteering));
     await manager.chat.handleMessage(message({ eventId: "Ev3", appId: "AMANAGER" }), { preparePrompt: prepare });
     expect(manager.prompt).toHaveBeenCalledTimes(1);
     expect(worker.prompt).toHaveBeenCalledTimes(1);
@@ -60,6 +61,21 @@ describe("direct Slack routing", () => {
       expect(await chat.handleMessage(message({ kind: "app-mention", ...patch }))).toMatchObject({ type: "ignored" });
     }
     expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("queues another allowed sender's task without passing it into the active user's Pi turn", async () => {
+    const { chat, prompt } = setup("worker", "AWORKER");
+    const done = Promise.withResolvers<void>();
+    prompt.mockImplementationOnce(async () => { await done.promise; return { text: "first", sessionFile: "/a", sessionId: "a" }; });
+    const first = chat.handleMessage(message({ kind: "app-mention" }));
+    const prepareSteering = vi.fn(async () => "not an edit");
+    const onQueued = vi.fn();
+    const other = chat.handleMessage(message({ eventId: "Ev2", userId: "UBOB", ts: "2.2" }), { onQueued, prepareSteering });
+    await vi.waitFor(() => expect(onQueued).toHaveBeenCalledWith({ waiting: true, threadTs: "1.0" }));
+    expect(prepareSteering).not.toHaveBeenCalled();
+    done.resolve();
+    await Promise.all([first, other]);
+    expect(prompt).toHaveBeenCalledTimes(2);
   });
 
   it("uses one FIFO for the app's Slack conversations and acknowledges queued work early", async () => {

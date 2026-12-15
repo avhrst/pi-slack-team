@@ -166,8 +166,15 @@ export function turnCommand(value: string): "stop" | "status" | undefined {
   if (command === "!статус" || command === "!status") return "status";
 }
 
+/** An empty string requests usage help. An ordinary message returns undefined. */
+export function queueBody(value: string): string | undefined {
+  const command = /^\s*!(?:черга|queue)(?=\s|$)/iu.exec(value);
+  if (command) return value.slice(command[0].length).trimStart();
+}
+
 export function isControlText(value: string): boolean {
-  return Boolean(turnCommand(value.replace(/<@[UW][A-Z0-9]+>/gu, "")));
+  const text = value.replace(/<@[UW][A-Z0-9]+>/gu, "");
+  return Boolean(turnCommand(text)) || queueBody(text) === "";
 }
 
 /** Normalize Slack's native stop event to reuse the ordinary workspace and human policy. */

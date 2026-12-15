@@ -3,6 +3,7 @@ import {
   parseAppMentionEvent,
   parseChannelMessageEvent,
   parseMessageEvent,
+  queueBody,
 } from "../src/slack/parse-event.js";
 
 const body = {
@@ -12,6 +13,14 @@ const body = {
 };
 
 describe("Slack event parsing", () => {
+  it("recognizes a queue command only at the start and preserves the task body", () => {
+    expect(queueBody("  !ЧЕРГА\n  перша\n  друга")).toBe("перша\n  друга");
+    expect(queueBody("!queue\u00a0explain !stop")).toBe("explain !stop");
+    expect(queueBody("!черга  ")).toBe("");
+    for (const text of ["додай !черга пізніше", "!чергами", "!queued", "!queue.txt", "звичайна відповідь"])
+      expect(queueBody(text)).toBeUndefined();
+  });
+
   it("parses direct messages", () => {
     expect(
       parseMessageEvent(body, {

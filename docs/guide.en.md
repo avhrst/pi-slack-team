@@ -7,6 +7,12 @@
 3. Put bot/app tokens in owner-restricted credential files. Run `node dist/main.js doctor --config /absolute/path/agent.yaml` under the agent account with the service's credentials available. The service template is [`deploy/systemd/pi-slack-team@.service`](../deploy/systemd/pi-slack-team@.service).
 4. Start one instance per agent. Verify `pi-team list`, DM the worker, then tag it in a shared channel and continue the same thread. Tag the manager in a reply to that thread. Check that only the intended bot answers each time.
 
+## Change a running request
+
+Reply in the active thread as the original requester to steer Pi as with Enter. The card and `!status` count updates accepted by Pi. A tool already in progress may finish first. An open Pi dialog consumes ordinary replies. Mention managers in channel replies, including updates and commands.
+
+Use `!queue prepare a summary` (or `!черга підготуй підсумок`) for a separate job like Alt+Enter. It runs in order, even after `!stop` cancels the current request. If Pi is free, the job starts immediately. A new top-level DM is also a separate request.
+
 ## Upgrade from the relay/RPC version
 
 - Drain in-flight turns before changing releases. Save the previous release/config references; leave SQLite state and JSONL histories in place. Restart each managed instance during a brief cutover so both the Slack bridge and the extension in its tmux pane are from the new release. The new bridge refuses to adopt an old-protocol pane (use the service's normal shutdown if it remains).

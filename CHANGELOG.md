@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.2.0 — 2026-12-15
+
+- Send the requester's replies in the active Slack thread to Pi's native steering queue. The original progress card and `!status` count confirmed clarifications. A running tool can finish before Pi acts on the update.
+- Use `!черга <task>` or `!queue <task>` for a separate follow-up with its own progress and answer. Stopping the current request clears its outstanding edits and keeps explicit follow-ups.
+- Rebuild and restart both the bridge and its managed Pi pane. The release includes a TypeScript entry point for Pi's host SDK and checks steering support before adopting a pane.
+
 ## 1.1.1 — 2026-12-15
 
 - Clear Slack's working indicator after the final response and card update. A previous turn cannot clear a newer turn's indicator.

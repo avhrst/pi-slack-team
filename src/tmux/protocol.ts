@@ -21,11 +21,15 @@ export const runRequestSchema = z.object({
 }).strict();
 export type RunRequest = z.infer<typeof runRequestSchema>;
 
+export const steeringRequestSchema = runRequestSchema.extend({ runId: idSchema }).strict();
+export type SteeringRequest = z.infer<typeof steeringRequestSchema>;
+
 export const readySchema = z.object({
   agentId: agentIdSchema, instanceId: idSchema,
   sessionFile: z.string().startsWith("/"), sessionId: z.string().min(1),
   updatedAt: z.number(), busy: z.boolean(),
   bridgeProtocol: z.literal("direct-v1").optional(), localSubagentsReady: z.boolean().optional(),
+  steering: z.literal("v1").optional(),
   provider: z.string().optional(), model: z.string().optional(), thinkingLevel: z.string().optional(),
 });
 export type Ready = z.infer<typeof readySchema>;

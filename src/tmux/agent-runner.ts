@@ -6,11 +6,12 @@ import type { AgentConfig } from "../config/schema.js";
 import type { Logger } from "../observability/logger.js";
 import type { PiEvent } from "../pi/events.js";
 import type { PiTurnResult, PiUiHandler } from "../pi/turn-types.js";
+import type { TurnSteering } from "../routing/steering.js";
 import type { ConversationKey, ConversationRecord, Registry } from "../storage/registry.js";
 import { bufferName, TmuxMailbox, tmuxSocketPath } from "./mailbox.js";
-import { readySchema, type RunRequest, type RunResult } from "./protocol.js";
+import { readySchema, type RunRequest, type RunResult, type SteeringRequest } from "./protocol.js";
 import { resolveRunResult } from "./result-receipt.js";
-import { deadlineAfter, deadlineExpired } from "./deadline.js";
+import { deadlineAfter, deadlineExpired, earliestDeadline } from "./deadline.js";
 
 export class TmuxAgentRunner {
   readonly mailbox: TmuxMailbox;
@@ -43,7 +44,7 @@ export class TmuxAgentRunner {
         ...(this.config.pi.model ? ["--model", this.config.pi.model] : []),
         ...(this.config.pi.thinkingLevel ? ["--thinking", this.config.pi.thinkingLevel] : []),
         "--exclude-tools", "subagents_enable,delegate_to_worker,team_status",
-        "--extension", fileURLToPath(new URL("./agent-extension.js", import.meta.url)),
+        "--extension", fileURLToPath(new URL("./agent-entry.ts", import.meta.url)),
       ], undefined, 10_000);
       this.#ownsSession = true;
       await this.mailbox.exec(["set-option", "-t", session, "@pi-team-agent", this.config.agentId]);
@@ -51,7 +52,9 @@ export class TmuxAgentRunner {
       const owner = (await this.mailbox.exec(["show-option", "-v", "-t", session, "@pi-team-agent"])).trim();
       if (owner !== this.config.agentId) throw new Error("Refusing to adopt an unrelated tmux session");
       const existing = readySchema.safeParse(await this.mailbox.readIfPresent("pst-ready"));
-      if (existing.success && existing.data.bridgeProtocol !== "direct-v1") throw new Error("Restart the existing managed Pi pane before enabling the direct Slack bridge");
+      if (existing.success && (existing.data.bridgeProtocol !== "direct-v1" || existing.data.steering !== "v1")) {
+        throw new Error("Restart the managed Pi pane to enable Slack steering");
+      }
       this.#ownsSession = true;
     }
     const deadline = Date.now() + Math.max(this.config.pi.requestTimeoutMs, 90_000);
@@ -68,13 +71,13 @@ export class TmuxAgentRunner {
 
   async health() {
     const ready = readySchema.parse(await this.mailbox.read("pst-ready"));
-    if (ready.agentId !== this.config.agentId || ready.bridgeProtocol !== "direct-v1" || Date.now() - ready.updatedAt > 15_000 ||
+    if (ready.agentId !== this.config.agentId || ready.bridgeProtocol !== "direct-v1" || ready.steering !== "v1" || Date.now() - ready.updatedAt > 15_000 ||
         (this.#instanceId && ready.instanceId !== this.#instanceId)) throw new Error("tmux agent heartbeat is stale or process identity changed");
     return ready;
   }
 
   async prompt(key: ConversationKey, ownerUserId: string, text: string, onEvent?: (event: PiEvent) => void,
-    allowExistingOwner = false, sourceUserId = ownerUserId, turn?: AbortSignal): Promise<PiTurnResult> {
+    allowExistingOwner = false, sourceUserId = ownerUserId, turn?: AbortSignal, steering?: TurnSteering): Promise<PiTurnResult> {
     if (key.teamId !== this.config.slack.teamId || key.appId !== this.config.slack.appId ||
         !this.config.slack.allowedUserIds.includes(sourceUserId)) throw new Error("Slack request is not authorized for this runner");
     const conversation = this.registry.getConversation(key) ?? this.registry.createConversation(key, ownerUserId);
@@ -84,7 +87,7 @@ export class TmuxAgentRunner {
     const request: RunRequest = { id: crypto.randomUUID(), text, origin: { kind: "slack", ...key, userId: sourceUserId },
       createdAt: Date.now(), expiresAt: deadlineAfter(this.config.pi.turnTimeoutMs) };
     try {
-      const result = await this.#run(request, { ...conversation, ownerUserId: sourceUserId }, onEvent, turn);
+      const result = await this.#run(request, { ...conversation, ownerUserId: sourceUserId }, onEvent, turn, steering);
       this.registry.setStatus(key, "idle");
       return { text: result.text, sessionFile: result.sessionFile, sessionId: result.sessionId };
     } catch (error) {
@@ -93,7 +96,8 @@ export class TmuxAgentRunner {
     }
   }
 
-  async #run(request: RunRequest, conversation: ConversationRecord, onEvent?: (event: PiEvent) => void, turn?: AbortSignal): Promise<RunResult> {
+  async #run(request: RunRequest, conversation: ConversationRecord, onEvent?: (event: PiEvent) => void, turn?: AbortSignal,
+    steering?: TurnSteering): Promise<RunResult> {
     turn?.throwIfAborted();
     if (this.#stop.signal.aborted || this.#active.size) throw new Error("tmux runner is stopping or busy");
     this.#active.add(request.id);
@@ -106,6 +110,7 @@ export class TmuxAgentRunner {
     let accepted = false;
     let completed = false;
     let cancelDeadline: number | undefined;
+    let edit: { id: string; name: string; expiresAt: number } | undefined;
     let lastHealth = Date.now();
     try {
       await this.mailbox.put(bufferName("run", request.id), request);
@@ -127,7 +132,14 @@ export class TmuxAgentRunner {
         for (const packet of names.filter(name => name.startsWith(`${prefix}-`)).sort((a, b) => Number(a.slice(prefix.length + 1)) - Number(b.slice(prefix.length + 1)))) {
           const progress = await this.mailbox.readIfPresent(packet) as { events?: Array<{ sequence: number; event: PiEvent }> } | undefined;
           for (const item of progress?.events ?? []) {
-            if (item.sequence > lastSequence) { onEvent?.(item.event); lastSequence = item.sequence; }
+            if (item.sequence <= lastSequence) continue;
+            if (item.event.type === "steer_result") {
+              if (edit && item.event.id === edit.id) {
+                steering?.confirm(edit.id, item.event.accepted === true ? "accepted" : "failed");
+                edit = undefined;
+              }
+            } else onEvent?.(item.event);
+            lastSequence = item.sequence;
           }
           await this.mailbox.remove(packet);
         }
@@ -155,11 +167,30 @@ export class TmuxAgentRunner {
             }
           }
         }
+        if (edit && deadlineExpired(edit.expiresAt)) {
+          await this.mailbox.remove(edit.name);
+          steering?.confirm(edit.id, "unconfirmed");
+          edit = undefined;
+        }
+        if (accepted && !turn?.aborted && !edit && !names.includes(bufferName("done", request.id))) {
+          const input = steering?.take();
+          if (input) {
+            const expiresAt = earliestDeadline(request.expiresAt, deadlineAfter(10_000));
+            const packet: SteeringRequest = { ...input, runId: request.id, origin: request.origin, createdAt: Date.now(), expiresAt };
+            const name = bufferName("steer", request.id + "-" + input.id);
+            edit = { id: input.id, name, expiresAt };
+            // Ambiguous writes are never retried as a second, independent task.
+            try { await this.mailbox.put(name, packet); }
+            catch { this.logger.warn("tmux_steering_write_failed", { agentId: this.config.agentId, id: input.id }); }
+          }
+        }
         await this.mailbox.wait(turn?.aborted ? signal : interruptible, 250);
       }
       throw new Error("Agent request cancelled or timed out; executed actions are not undone.");
     } finally {
       controller.abort();
+      steering?.close();
+      if (edit) await this.mailbox.remove(edit.name);
       if (!completed) {
         await this.mailbox.put(bufferName("cancel", request.id), { id: request.id }).catch(() => undefined);
         await this.mailbox.remove(bufferName("run", request.id));

@@ -17,6 +17,12 @@ journalctl -u pi-slack-team@support-agent.service -n 100 --no-pager
 - **Stale pane:** check the dedicated agent socket/process and the service journal. Make sure the bridge and pane use the same release. Do not kill a different user's tmux session.
 - **Rollout or rollback:** drain turns first, keep SQLite/JSONL, switch the release, and restart the matching bridge and pane. See [migration](guide.en.md#upgrade-from-the-relayrpc-version).
 
+## Upgrading to 1.2
+
+Run `pnpm build` and deploy the entire `dist` directory, including `dist/tmux/agent-entry.ts`. Pi loads this entry with its own SDK. Drain work and restart the service with its managed Pi pane. The `pst-ready` heartbeat must include `steering: "v1"`. No extra Slack scope or token is needed.
+
+During a harmless slow request, reply with a new result to use and send `!queue` with a different task. Verify the acceptance count on the current card, the revised first answer and a separate second answer. Check `slack_steering` for `result` and `elapsedMs` from bridge receipt to acknowledgement. The log omits input text. If acknowledgement is missing, verify the result before repeating any action.
+
 ## Native DM streaming pilot
 
 Keep `slack.nativeDmStreaming` off until testing the chosen worker. Verify a slow run in DM and a channel thread (one card, then unchanged final), a fast run (no card), and a long DM with the flag on (one final, same text). If Slack explicitly rejects opening an unsupported stream, the bridge switches to an ordinary Markdown post for the unsent suffix.

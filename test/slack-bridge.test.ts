@@ -64,6 +64,116 @@ afterEach(async () => {
 });
 
 describe("Slack to its own Pi", () => {
+  it.each(["worker", "manager"] as const)("steers the %s in its channel thread and keeps !черга as separate work", async role => {
+    const done = Promise.withResolvers<void>();
+    const prompt = vi.fn<PiPromptRunner["prompt"]>()
+      .mockImplementationOnce(async () => { await done.promise; return result("corrected answer"); })
+      .mockResolvedValue(result("separate answer"));
+    await setup(prompt, role);
+    const channel = { channel: "C1", channel_type: "channel" };
+    const source = { ...channel, thread_ts: "1.1" };
+    const request = route("app_mention", "primary", { ...channel, text: "<@UBOT> first task" });
+    await vi.advanceTimersByTimeAsync(1_100);
+    const turn = prompt.mock.calls[0]![7]!;
+    const reply = (id: string, ts: string, text: string) => role === "worker"
+      ? route("message", id, { ...source, ts, text })
+      : route("app_mention", id, { ...source, ts, text: "<@UBOT> " + text });
+    const queued = reply("later", "1.2", "!черга write a summary");
+    const edit = reply("edit", "1.3", "use only June");
+    await reply("edit", "1.3", "use only June");
+    await route("message", "other", { ...source, ts: "1.4", text: "<@UOTHER> ignore me" });
+    if (role === "manager") await route("message", "notag", { ...source, ts: "1.5", text: "unaddressed" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const input = turn.take()!;
+    expect(input.text).toBe("use only June");
+    expect(turn.take()).toBeUndefined();
+    expect(slack.replies).not.toHaveBeenCalled();
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(slack.post.mock.calls.filter(([p]) => p.text?.includes("Запит у черзі"))).toHaveLength(1);
+    expect(JSON.stringify(slack.update.mock.calls)).not.toContain("Уточнення прийнято");
+    expect(turn.confirm(input.id, "accepted")).toBe(true);
+    expect(turn.confirm(input.id, "accepted")).toBe(false);
+    await deliver(edit);
+    expect(slack.update).toHaveBeenCalledWith(expect.objectContaining({ ts: "2.1",
+      text: expect.stringContaining("Уточнення прийнято · 1") }));
+    expect(JSON.stringify(slack.update.mock.calls)).not.toContain("use only June");
+    const status = reply("status", "1.6", "!статус");
+    await deliver(status);
+    expect(slack.post).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/Уточнення прийнято · 1.*у черзі 1/u) }));
+    expect(turn.take()).toBeUndefined();
+    done.resolve();
+    await deliver(Promise.all([request, queued]).then(() => undefined));
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(prompt.mock.calls[1]![2]).toMatch(/write a summary$/);
+    expect(prompt.mock.calls[1]![2]).not.toContain("!черга");
+    expect(slack.post.mock.calls.filter(([p]) => p.metadata?.event_type === "pi_team_final")
+      .map(([p]) => p.markdown_text)).toEqual(["corrected answer", "separate answer"]);
+  });
+
+  it("steers an owner's DM reply, but keeps another root and explicit work out of the active run", async () => {
+    const done = Promise.withResolvers<void>();
+    const prompt = vi.fn<PiPromptRunner["prompt"]>().mockImplementationOnce(async () => {
+      await done.promise; return result("one");
+    }).mockResolvedValue(result("next"));
+    await setup(prompt);
+    const first = route("message", "first");
+    // Reserve the first turn before even awaiting its initial status write.
+    const edit = route("message", "edit", { ts: "1.2", thread_ts: "1.1", text: "correction" });
+    const next = route("message", "newRoot", { ts: "1.3", text: "a different thread" });
+    const later = route("message", "explicit", { ts: "1.4", thread_ts: "1.1", text: "!queue later" });
+    await route("message", "impostor", { ts: "1.5", thread_ts: "1.1", text: "hijack", user: "U02" });
+    await vi.advanceTimersByTimeAsync(10);
+    const current = prompt.mock.calls[0]![7]!;
+    const input = current.take()!;
+    expect(input.text).toBe("correction");
+    current.confirm(input.id, "accepted");
+    await edit;
+    expect(current.take()).toBeUndefined();
+    done.resolve();
+    await deliver(Promise.all([first, next, later]).then(() => undefined));
+    expect(prompt).toHaveBeenCalledTimes(3);
+    expect(prompt.mock.calls[1]![2]).toBe("a different thread");
+    expect(prompt.mock.calls[2]![2]).toMatch(/later$/);
+  });
+
+  it("reserves dialog replies, accepts !черга independently and explains a missing task only to eligible senders", async () => {
+    const prompt = vi.fn(async () => result());
+    const { bridge, registry } = await setup(prompt);
+    const key = { teamId: "T01", appId: "A01", channelId: "D01", threadTs: "1.1" };
+    const conversation = registry.createConversation(key, "U01");
+    const dialog = bridge.handlePiUiRequest({ conversation, request: { type: "extension_ui_request", method: "input", title: "Input" },
+      signal: new AbortController().signal });
+    await vi.advanceTimersByTimeAsync(100);
+    const reply = { thread_ts: "1.1", ts: "1.2", text: "!черга" };
+    await deliver(route("message", "empty", reply));
+    await route("message", "empty", reply);
+    await route("message", "invalid", { ...reply, user: "UOTHER" });
+    await route("message", "different-owner", { ...reply, user: "U02" });
+    await route("message", "unengaged", { ...reply, channel: "C2", channel_type: "channel" });
+    expect(slack.post.mock.calls.filter(([p]) => p.text?.includes("Вкажіть завдання"))).toHaveLength(1);
+    expect(prompt).not.toHaveBeenCalled();
+    await deliver(route("message", "force", { ...reply, ts: "1.3", text: "!черга next" }));
+    await deliver(route("message", "answer", { ...reply, ts: "1.4", text: "dialog answer" }));
+    await expect(dialog).resolves.toEqual({ value: "dialog answer" });
+    expect(prompt).toHaveBeenCalledOnce();
+  });
+
+  it("does not start a new task for a late unconfirmed edit or acknowledge it as accepted", async () => {
+    const done = Promise.withResolvers<void>();
+    const prompt = vi.fn<PiPromptRunner["prompt"]>(async () => { await done.promise; return result(); });
+    await setup(prompt);
+    const first = route("message", "primary");
+    await vi.advanceTimersByTimeAsync(100);
+    const edit = route("message", "edit", { thread_ts: "1.1", ts: "1.2", text: "late" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(prompt.mock.calls[0]![7]!.take()?.text).toBe("late");
+    done.resolve();
+    await deliver(Promise.all([first, edit]).then(() => undefined));
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(slack.post).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Pi не підтвердив отримання") }));
+    expect(JSON.stringify(slack.update.mock.calls)).not.toContain("Уточнення прийнято");
+  });
+
   it("acknowledges immediately and handles deduplicated requester controls outside Pi", async () => {
     const prompt = vi.fn<PiPromptRunner["prompt"]>(async (_key, _user, _text, progress, _shared, _source, signal) => {
       progress?.({ type: "answer_preview", text: "Уже пишу" });

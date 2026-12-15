@@ -14,7 +14,7 @@ import { SlackDeliveryQueue } from "./delivery-queue.js";
 import { downloadSlackFiles } from "./file-download.js";
 import { SlackFinalOutbox } from "./final-outbox.js";
 import { SlackLiveThreadReporter } from "./live-thread-reporter.js";
-import { parseAgentStopEvent, parseAppMentionEvent, parseChannelMessageEvent, parseMessageEvent, turnCommand } from "./parse-event.js";
+import { parseAgentStopEvent, parseAppMentionEvent, parseChannelMessageEvent, parseMessageEvent, queueBody, turnCommand } from "./parse-event.js";
 import { SlackUiBroker } from "./slack-ui.js";
 import { SlackThreadCache } from "./thread-cache.js";
 import { addSlackThreadContext } from "./thread-context.js";
@@ -170,12 +170,17 @@ export class SlackBridge {
     const command = !message.files.length && turnCommand(message.text);
     if (command) return this.#control(message, command, native);
     if (native) return;
+    if (message.kind === "channel-message" && message.mentionedUserIds?.length) return;
     // Only the requesting human may answer a pending dialog. Other untagged
     // messages still go through role-based routing and cannot wake a manager.
-    const dialog = this.#ui.consume(message, id => this.chat.claimEvent(id));
-    if (dialog.handled) {
-      if (dialog.acknowledgement) await this.#post(channel, thread, dialog.acknowledgement);
-      return;
+    const queuedTask = queueBody(message.text);
+    if (queuedTask !== undefined) message = { ...message, text: queuedTask };
+    else {
+      const dialog = this.#ui.consume(message, id => this.chat.claimEvent(id));
+      if (dialog.handled) {
+        if (dialog.acknowledgement) await this.#post(channel, thread, dialog.acknowledgement);
+        return;
+      }
     }
 
     let live: SlackLiveThreadReporter | undefined;
@@ -195,8 +200,12 @@ export class SlackBridge {
       return live;
     };
     try {
-      await this.chat.handleMessage(message, {
+      const receivedAt = Date.now();
+      const outcome = await this.chat.handleMessage(message, {
         signal: controller.signal,
+        queueOnly: queuedTask !== undefined,
+        // The active prompt already carries the thread. Send only this user's edit.
+        prepareSteering: () => downloadSlackFiles(this.config, message, this.credentials.botToken),
         onQueued: ({ waiting }) => {
           turn = { channel, thread, user: message.userId, ts: message.ts, controller, reporter: reporter() };
           this.#turns.set(message.eventId, turn);
@@ -235,6 +244,18 @@ export class SlackBridge {
           delivery ??= reporter().fail(`${reason} Ідентифікатор Slack: ${message.eventId}`).catch(report);
         },
       });
+      if (outcome.type === "queue-help") {
+        await this.#post(channel, thread, "Вкажіть завдання після `!черга`, наприклад `!черга підготуй підсумок`.");
+      } else if (outcome.type === "steering") {
+        this.logger.info("slack_steering", { agentId: this.config.agentId, eventId: message.eventId,
+          result: outcome.result, elapsedMs: Date.now() - receivedAt });
+        if (outcome.result !== "accepted") {
+          const reason = outcome.result === "closed" ? "Запит уже завершився. Уточнення не застосовано."
+            : outcome.result === "failed" ? "Не вдалося передати уточнення до Pi."
+            : "Pi не підтвердив отримання уточнення. Перевірте результат перед повтором.";
+          await this.#post(channel, thread, reason);
+        }
+      }
     } catch (error) {
       if (!controller.signal.aborted || error !== controller.signal.reason)
         this.logger.warn("slack_message_failed", { agentId: this.config.agentId, eventId: message.eventId });

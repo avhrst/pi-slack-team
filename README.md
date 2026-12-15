@@ -10,6 +10,8 @@ Both roles can act on explicit allowlisted Slack requests under their existing a
 
 The bridge immediately signals work in Slack. A single card in the original thread shows the queue, elapsed time, safe command previews and the public text Pi is writing. Type `!status` or `!stop` in that thread to check or interrupt your request. The final message contains the original Markdown. A durable SQLite outbox prioritizes final replies and lets Pi accept the next request while Slack finishes delivery. Long replies are split without losing text.
 
+While Pi is working, reply in the same thread to change your request, just like pressing [Enter in Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/usage.md#change-direction). The card counts accepted updates. Pi can finish the current tool call first. Use `!queue summarize the findings` or `!черга підготуй підсумок` to run a separate task afterward. In channels, mention a manager on each update and follow-up.
+
 [Українською](docs/guide.uk.md) · [Setup and migration](docs/guide.en.md) · [Runtime and safety](docs/tmux-team.md) · [Slack app setup](docs/slack-setup.md)
 
 ## Development
@@ -22,4 +24,4 @@ pnpm test
 pnpm build
 ```
 
-Node.js 24+, Pi, and tmux 3.5+ are required for the runtime. Tests use mock Slack endpoints; the tmux integration test uses two isolated real tmux sockets without network calls or model credentials.
+Node.js 24+, Pi, and tmux 3.5+ are required for the runtime. Tests use mock Slack endpoints, isolated tmux sockets and Pi's offline test provider. No model credentials are needed.

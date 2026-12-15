@@ -60,11 +60,18 @@ export class SlackWorkProgress {
   readonly #steps = new Map<string, Step>();
   #completed = 0;
   #failed = 0;
+  #clarifications = 0;
   #draft = "";
   phase = "Запит прийнято";
   observedAt: number | undefined;
 
   record(event: PiEvent, now: number): boolean {
+    if (event.type === "agent_steered") {
+      ++this.#clarifications;
+      this.#draft = "";
+      this.observedAt = now;
+      return true;
+    }
     if (event.type === "answer_preview" && typeof event.text === "string") {
       this.#draft = event.text.slice(0, 16_000);
       this.phase = "Пишу відповідь";
@@ -125,6 +132,10 @@ export class SlackWorkProgress {
     return this.#steps.size ? ` · завершено ${this.#completed} · попереджень/помилок ${this.#failed}` : "";
   }
 
+  get steeringNotice(): string {
+    return this.#clarifications ? `Уточнення прийнято · ${this.#clarifications}` : "";
+  }
+
   render(now: number, elapsed: number, terminal?: Terminal, mentionRequired = false) {
     const steps = [...this.#steps.values()];
     const active = steps.filter(item => item.state === "running").length;
@@ -149,8 +160,8 @@ export class SlackWorkProgress {
       label: `${item.state === "complete" ? "✅" : item.state === "error" || terminal ? "⚠️" : "⚙️"} ${item.title}`,
       code: item.code!,
     }));
-    const details = [summary, quiet.trim(), draft].filter(Boolean).join("\n");
-    const controls = terminal ? "" : `${mentionRequired ? "У треді зі згадкою агента" : "У треді"} · !статус · !стоп`;
+    const details = [this.steeringNotice, summary, quiet.trim(), draft].filter(Boolean).join("\n");
+    const controls = terminal ? "" : `${mentionRequired ? "У треді зі згадкою агента" : "У треді"} · !статус · !стоп · !черга …`;
     return {
       preview: Boolean(draft),
       text: [escapeSlackText([header, details].filter(Boolean).join("\n")), ...lines.map(item =>
@@ -209,7 +220,7 @@ export class SlackLiveThreadReporter {
 
   get status(): string {
     const elapsed = Math.max(0, Math.floor((this.#now() - (this.#startedAt ?? this.#now())) / 1000));
-    return `${this.#progress.phase}${this.#progress.summary} · ${elapsed} с`;
+    return [`${this.#progress.phase}${this.#progress.summary} · ${elapsed} с`, this.#progress.steeringNotice].filter(Boolean).join(" · ");
   }
 
   start(queued = false): void {

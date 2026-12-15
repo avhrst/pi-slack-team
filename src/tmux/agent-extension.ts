@@ -15,10 +15,11 @@ import { splitSlackMarkdown } from "../slack/markdown-parts.js";
 import { TmuxMailbox, bufferName, tmuxSocketPath } from "./mailbox.js";
 import { requestPrompt, runRequestSchema, type RunRequest, type RunResult } from "./protocol.js";
 import { saveRunResult } from "./result-receipt.js";
+import { SteeringReceiver } from "./steering.js";
 import { prepareManagedLocalChild, registerManagedChildCeiling } from "./subagents.js";
 
 /** Loaded only in the managed, interactive Pi pane. All transport is tmux buffers. */
-export default function tmuxAgent(pi: ExtensionAPI): void {
+export default function tmuxAgent(pi: ExtensionAPI, HostSession: typeof AgentSession = AgentSession): void {
   const configPath = process.env.PI_TMUX_CONFIG;
   if (!configPath) return;
   const config = loadConfig(configPath);
@@ -29,6 +30,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
   let context: ExtensionContext;
   let active: RunRequest | undefined;
   let activePrompt: string | undefined;
+  let steering: SteeringReceiver | undefined;
   let completion: Promise<void> | undefined;
   let lastText = "";
   let lastError: string | undefined;
@@ -49,6 +51,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
   };
   const events = new RunEventWindow(16);
   const preview = new PublicTextPreview();
+  let awaitingRevisedAnswer = false;
   let publication: Promise<void> = Promise.resolve();
   let dirty = false;
   const localQueue: string[] = [];
@@ -59,7 +62,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
   });
   const record = (event: PiEvent) => {
     if (!active) return;
-    const safeEvent = event.type === "message_update" && active.origin.kind === "slack" && !cancelled
+    const safeEvent = event.type === "message_update" && active.origin.kind === "slack" && !cancelled && !awaitingRevisedAnswer
       ? preview.append(event) : visibleEvent(event);
     if (!safeEvent) return;
     events.push(safeEvent);
@@ -79,6 +82,11 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
   };
   const finish = async (request: RunRequest, ok: boolean, text: string, stopped = false) => {
     const isActive = active === request;
+    if (isActive && steering) {
+      await steering.flush();
+      steering.close();
+      steering = undefined;
+    }
     const result: RunResult = { id: request.id, ok, text, ...metadata(), ...(stopped ? { cancelled: true } : {}),
       finalEventSequence: isActive ? events.sequence : 0 };
     // Write receipt before publishing: an interrupted/retried delivery never reruns tools.
@@ -147,9 +155,19 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     // ExtensionAPI.sendUserMessage is fire-and-forget in the pinned Pi SDK.
     // Observe its public async session method, scoped to our exact prompt/session,
     // to catch preflight failures (or handled input) that never emit agent_settled.
-    const originalSender = AgentSession.prototype.sendUserMessage;
+    const originalSender = HostSession.prototype.sendUserMessage;
     const managedSender: typeof originalSender = async function (this: AgentSession, content, options) {
       const request = active && content === activePrompt && this.sessionFile === metadata().sessionFile ? active : undefined;
+      if (request?.origin.kind === "slack") {
+        steering = new SteeringReceiver(request, this, event => {
+          if (active !== request) return;
+          // Pi can finish streaming the old draft before reading the edit.
+          // Resume previews with the next assistant message.
+          if (event.accepted === true) awaitingRevisedAnswer = true;
+          events.push(event);
+          dirty = true;
+        });
+      }
       const unsubscribe = request ? this.subscribe((event) => {
         if (["compaction_start", "auto_retry_start"].includes(event.type)) record({ type: event.type });
       }) : undefined;
@@ -164,9 +182,9 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
       }
       if (request) await finishActive(request, false, "Pi handled the request without starting an agent turn.");
     };
-    AgentSession.prototype.sendUserMessage = managedSender;
+    HostSession.prototype.sendUserMessage = managedSender;
     restoreSender = () => {
-      if (AgentSession.prototype.sendUserMessage === managedSender) AgentSession.prototype.sendUserMessage = originalSender;
+      if (HostSession.prototype.sendUserMessage === managedSender) HostSession.prototype.sendUserMessage = originalSender;
     };
     fs.mkdirSync(receipts, { recursive: true, mode: 0o700 });
     // Unlimited requests can be retried years later: retain their replay guards.
@@ -220,7 +238,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     while (!controller.signal.aborted) {
       if (Date.now() - lastHeartbeat > 2_000) {
         await mailbox.put("pst-ready", {
-          agentId: config.agentId, instanceId, bridgeProtocol: "direct-v1",
+          agentId: config.agentId, instanceId, bridgeProtocol: "direct-v1", steering: "v1",
           localSubagentsReady: childToolsReady() && (pi.getActiveTools?.() ?? []).includes("subagent"), ...metadata(),
           updatedAt: Date.now(), busy: Boolean(active) || !context.isIdle(),
           provider: context.model?.provider, model: context.model?.id, thinkingLevel: pi.getThinkingLevel?.(),
@@ -238,8 +256,18 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
       if (request) {
         if (!cancelled && !completion && (names.includes(bufferName("cancel", request.id)) || deadlineExpired(request.expiresAt))) {
           cancelled = true;
+          steering?.close();
           lastError = "Request cancelled or timed out; already executed actions are not undone.";
           context.abort();
+        }
+        if (!cancelled && !completion && steering?.ready) {
+          const prefix = bufferName("steer", request.id + "-");
+          const name = names.find(item => item.startsWith(prefix));
+          if (name) {
+            const value = await mailbox.readIfPresent(name);
+            await mailbox.remove(name);
+            if (value !== undefined && active === request && !completion) steering?.receive(name.slice(prefix.length), value);
+          }
         }
         if (dirty) {
           dirty = false;
@@ -297,6 +325,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     childLaunches = 0;
     events.reset();
     preview.reset();
+    awaitingRevisedAnswer = false;
     context.ui.setStatus("tmux-team", `${config.agentId} · ${request.origin.kind} · ${request.id.slice(0, 8)}`);
     await mailbox.put(bufferName("accepted", request.id), { id: request.id, instanceId });
     try { pi.sendUserMessage(activePrompt); }
@@ -344,7 +373,10 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     }
   });
   pi.on("message_start", event => {
-    if (event.message.role === "assistant") preview.reset();
+    if (event.message.role === "assistant") {
+      preview.reset();
+      awaitingRevisedAnswer = false;
+    }
   });
   pi.on("message_update", event => { record({ ...event, type: "message_update" }); });
   pi.on("message_end", (event) => {
@@ -358,6 +390,8 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
       lastError = event.message.errorMessage ?? "Pi turn failed or was aborted.";
     } else if (!cancelled) lastError = undefined;
   });
+  // Keep the run open while an asynchronous Pi input hook is accepting an edit.
+  pi.on("agent_before_settle", async () => { await steering?.flush(); });
   pi.on("agent_settled", async () => {
     const request = active;
     if (!request) return;
