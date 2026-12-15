@@ -14,6 +14,30 @@ function smallResult(value: unknown) {
   return { content: [{ type: "text", text }] };
 }
 
+/** Keep only the public text deltas of one assistant message. Never walk
+ * partial.content, which can include reasoning, signatures and tool arguments. */
+export class PublicTextPreview {
+  #text = "";
+  #index: number | undefined;
+
+  reset(): void {
+    this.#text = "";
+    this.#index = undefined;
+  }
+
+  append(event: PiEvent): PiEvent | undefined {
+    const update = record(event.assistantMessageEvent);
+    if (event.type !== "message_update" || record(event.message)?.role !== "assistant" ||
+        update?.type !== "text_delta" || typeof update.delta !== "string" || !update.delta ||
+        this.#text.length >= 16_000) return;
+    const index = typeof update.contentIndex === "number" ? update.contentIndex : 0;
+    const separator = this.#index !== undefined && this.#index !== index ? "\n" : "";
+    this.#index = index;
+    this.#text = (this.#text + separator + update.delta).slice(0, 16_000);
+    return { type: "answer_preview", text: this.#text };
+  }
+}
+
 /** Progress only. No assistant snapshots, thinking, child task text or final text. */
 export function visibleEvent(event: PiEvent): PiEvent | undefined {
   if (["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(event.type)) {
@@ -34,6 +58,6 @@ export function visibleEvent(event: PiEvent): PiEvent | undefined {
   if (event.type === "agent_progress" && typeof event.text === "string" && event.text.trim()) {
     return { type: event.type, text: event.text };
   }
-  if (["agent_waiting", "agent_resumed", "compaction_start", "auto_retry_start"].includes(event.type)) return { type: event.type };
+  if (["agent_waiting", "agent_resumed", "compaction_start", "auto_retry_start", "preview_reset"].includes(event.type)) return { type: event.type };
   return undefined;
 }

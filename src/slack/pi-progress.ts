@@ -32,7 +32,7 @@ function safeInteger(value: unknown): number | undefined {
 }
 
 export interface DeploymentSnapshot {
-  stage: "apex" | "sql-files";
+  stage: "preflight" | "apex" | "sql-files";
   state: "running" | "completed";
   planned: number;
   completed: number;
@@ -68,7 +68,7 @@ export function deploymentSnapshot(value: unknown): DeploymentSnapshot | undefin
   const current = payload.current;
   if (
     payload.version !== 1 ||
-    !["apex", "sql-files"].includes(String(stage)) ||
+    !["preflight", "apex", "sql-files"].includes(String(stage)) ||
     !["running", "completed"].includes(String(state)) ||
     planned === undefined ||
     completed === undefined ||

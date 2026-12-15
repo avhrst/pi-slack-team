@@ -35,7 +35,7 @@ describe("direct Slack routing", () => {
     await worker.chat.handleMessage(message({ eventId: "Ev3", userId: "UBOB" }));
     await manager.chat.handleMessage(message({ appId: "AMANAGER", eventId: "Ev3" }));
     expect(worker.prompt).toHaveBeenCalledTimes(2);
-    expect(worker.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ appId: "AWORKER", threadTs: "1.0" }), "UBOB", "question", undefined, true, "UBOB");
+    expect(worker.prompt).toHaveBeenLastCalledWith(expect.objectContaining({ appId: "AWORKER", threadTs: "1.0" }), "UBOB", "question", undefined, true, "UBOB", undefined);
     expect(manager.prompt).not.toHaveBeenCalled();
   });
 
@@ -48,7 +48,7 @@ describe("direct Slack routing", () => {
     await worker.chat.handleMessage(tag);
     await manager.chat.handleMessage({ ...tag, appId: "AMANAGER", kind: "app-mention" }, { preparePrompt: prepare });
     expect(prepare).toHaveBeenCalledExactlyOnceWith({ managerMention: true });
-    expect(manager.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ appId: "AMANAGER", threadTs: "1.0" }), "UALICE", "bounded thread transcript", undefined, true, "UALICE");
+    expect(manager.prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ appId: "AMANAGER", threadTs: "1.0" }), "UALICE", "bounded thread transcript", undefined, true, "UALICE", undefined);
     await manager.chat.handleMessage(message({ eventId: "Ev3", appId: "AMANAGER" }), { preparePrompt: prepare });
     expect(manager.prompt).toHaveBeenCalledTimes(1);
     expect(worker.prompt).toHaveBeenCalledTimes(1);

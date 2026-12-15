@@ -42,6 +42,7 @@ describe("Slack app manifest", () => {
         "im:history",
       ]);
       expect(manifest.settings.event_subscriptions.bot_events).toEqual([
+        "agent_session_stopped",
         "app_home_opened",
         "app_mention",
         "message.channels", "message.groups",
@@ -56,6 +57,7 @@ describe("Slack app manifest", () => {
       [
         "worker-agent.example.yaml",
         [
+          "agent_session_stopped",
           "app_home_opened",
           "app_mention",
           "assistant_thread_started",
@@ -67,6 +69,7 @@ describe("Slack app manifest", () => {
       [
         "manager-agent.example.yaml",
         [
+          "agent_session_stopped",
           "app_home_opened",
           "app_mention",
           "assistant_thread_started",
@@ -149,6 +152,7 @@ describe("Slack app manifest", () => {
       "im:history",
     ]);
     expect(manifest.settings.event_subscriptions.bot_events).toEqual([
+      "agent_session_stopped",
       "app_home_opened",
       "app_mention",
       "message.channels",

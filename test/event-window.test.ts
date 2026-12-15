@@ -1,7 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { RunEventWindow } from "../src/tmux/event-window.js";
+import { PublicTextPreview } from "../src/pi/visible-events.js";
 
 describe("RunEventWindow", () => {
+  it("only coalesces allowed public text snapshots and preserves the latest sequence", () => {
+    const window = new RunEventWindow();
+    const preview = new PublicTextPreview();
+    const delta = (type: string, value: string, role = "assistant", contentIndex = 0) => {
+      const event = preview.append({ type: "message_update", message: { role, content: [{ type: "thinking", thinking: "PRIVATE" }] },
+        assistantMessageEvent: { type, contentIndex, delta: value, partial: { signature: "PRIVATE" } } });
+      if (event) window.push(event);
+    };
+    delta("thinking_delta", "PRIVATE");
+    delta("text_delta", "PRIVATE", "toolResult");
+    delta("toolcall_delta", "PRIVATE");
+    delta("text_delta", "Од");
+    window.push({ type: "agent_progress", text: "коментар" });
+    delta("text_delta", "ин");
+    delta("text_delta", "два", "assistant", 2);
+    expect(window.batch()).toEqual([
+      { sequence: 2, event: { type: "agent_progress", text: "коментар" } },
+      { sequence: 4, event: { type: "answer_preview", text: "Один\nдва" } },
+    ]);
+    preview.reset();
+    window.push({ type: "preview_reset" });
+    delta("text_delta", "Нова відповідь");
+    expect(window.sequence).toBe(6);
+    expect(window.events.at(-1)?.event).toEqual({ type: "answer_preview", text: "Нова відповідь" });
+    expect(JSON.stringify(window.events)).not.toContain("Один");
+  });
   it("keeps only the latest partial result per tool call", () => {
     const window = new RunEventWindow();
     window.push({ type: "tool_execution_start", toolCallId: "a" });

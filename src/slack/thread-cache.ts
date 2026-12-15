@@ -1,4 +1,5 @@
 import { neutralizeClosingTags } from "./mrkdwn.js";
+import { isControlText } from "./parse-event.js";
 import type { IncomingSlackMessage } from "../routing/chat-key.js";
 
 /** Volatile fallback, for channels where a bot token cannot call conversations.replies. */
@@ -11,7 +12,7 @@ export class SlackThreadCache {
   }
 
   remember(message: IncomingSlackMessage): void {
-    if (message.kind === "direct-message" || !/^[CG]/u.test(message.channelId) ||
+    if (message.kind === "direct-message" || isControlText(message.text) || !/^[CG]/u.test(message.channelId) ||
         (message.subtype && !["bot_message", "file_share", "thread_broadcast"].includes(message.subtype)) || !message.text.trim()) return;
     const key = this.#key(message);
     const thread = this.#threads.get(key) ?? new Map();

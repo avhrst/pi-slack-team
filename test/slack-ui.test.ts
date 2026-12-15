@@ -105,7 +105,7 @@ describe("SlackUiBroker", () => {
 
     expect(broker.consume(message("9"))).toMatchObject({
       handled: true,
-      acknowledgement: expect.stringContaining("Invalid choice"),
+      acknowledgement: expect.stringContaining("Невідомий варіант"),
     });
     expect(broker.consume(message("cancel"))).toMatchObject({ handled: true });
     await expect(pending).resolves.toEqual({ cancelled: true });
@@ -185,7 +185,7 @@ describe("SlackUiBroker", () => {
 
     expect(post).toHaveBeenCalledWith(
       expect.stringContaining(
-        "No @mention is needed.",
+        "без повторної згадки агента.",
       ),
     );
     broker.cancelAll();
@@ -219,7 +219,7 @@ describe("SlackUiBroker", () => {
     // parse-event has already decoded `&lt;b&gt;` back to what the human typed.
     expect(broker.consume(message("<b>"))).toMatchObject({
       handled: true,
-      acknowledgement: "Choice accepted: *&lt;b&gt;*",
+      acknowledgement: "Вибрано *&lt;b&gt;*",
     });
     await expect(pending).resolves.toEqual({ value: "<b>" });
   });

@@ -1,21 +1,41 @@
+import { SlackDeliveryQueue } from "./delivery-queue.js";
+
 export interface ThreadStatus {
-  show(): Promise<boolean>;
+  show(waiting?: boolean): Promise<boolean>;
   clear(): Promise<void>;
 }
 
-interface StatusLane { tail: Promise<unknown>; owner?: symbol }
+interface StatusLane { tail: Promise<unknown>; owner?: symbol; legacy?: boolean }
+type StatusWriter = (channel: string, thread: string, status: string) => Promise<unknown>;
 
-/** Status calls do not share the message delivery queue. Serialize status writes
- * only within a thread so a previous turn cannot clear the next turn's status. */
+/** Keep status API retries separate from message delivery. Serialize lifecycle
+ * changes per thread so an old turn cannot clear the new turn's indicator. */
 export class SlackThreadStatuses {
   readonly #lanes = new Map<string, StatusLane>();
+  readonly #requests = new SlackDeliveryQueue(0);
 
-  constructor(private readonly write: (channel: string, thread: string, status: string) => Promise<unknown>) {}
+  constructor(private readonly write: StatusWriter, private readonly fallback?: StatusWriter) {}
+
+  close(): void { this.#requests.close(); }
+
+  async #write(lane: StatusLane, channel: string, thread: string, status: string, signal?: AbortSignal): Promise<void> {
+    if (!lane.legacy) {
+      try { await this.#requests.send("agentStatus", () => this.write(channel, thread, status), signal); return; }
+      catch (error) {
+        const code = (error as { data?: { error?: string } } | undefined)?.data?.error;
+        if (!this.fallback || !code || !["unknown_method", "feature_not_enabled", "not_allowed_token_type",
+          "missing_scope", "unsupported_channel_type", "invalid_arguments", "not_available"].includes(code)) throw error;
+        lane.legacy = true;
+      }
+    }
+    const text = status === "active" ? "" : status === "suspended" ? "очікує відповіді…" : "працює…";
+    await this.#requests.send("assistantStatus", () => this.fallback!(channel, thread, text), signal);
+  }
 
   forThread(channel: string, thread: string): ThreadStatus {
     const key = `${channel}:${thread}`;
     const owner = Symbol(key);
-    let closed = false;
+    const stop = new AbortController();
     const enqueue = <T>(operation: (lane: StatusLane) => Promise<T>): Promise<T> => {
       const lane = this.#lanes.get(key) ?? { tail: Promise.resolve() };
       this.#lanes.set(key, lane);
@@ -28,20 +48,20 @@ export class SlackThreadStatuses {
       return result;
     };
     return {
-      show: () => closed ? Promise.resolve(false) : enqueue(async lane => {
-        if (closed) return false;
+      show: (waiting = false) => stop.signal.aborted ? Promise.resolve(false) : enqueue(async lane => {
+        if (stop.signal.aborted) return false;
         lane.owner = owner;
-        try { await this.write(channel, thread, "працює…"); return true; }
+        try { await this.#write(lane, channel, thread, waiting ? "suspended" : "processing", stop.signal); return true; }
         catch { return false; } // Some surfaces don't support assistant status.
       }),
       clear: () => {
-        if (closed) return Promise.resolve();
-        closed = true;
+        if (stop.signal.aborted) return Promise.resolve();
+        stop.abort();
         if (!this.#lanes.has(key)) return Promise.resolve();
         return enqueue(async lane => {
           if (lane.owner !== owner) return;
           delete lane.owner;
-          try { await this.write(channel, thread, ""); } catch { /* Slack expires status automatically. */ }
+          try { await this.#write(lane, channel, thread, "active"); } catch { /* Best effort on older Slack surfaces. */ }
         });
       },
     };

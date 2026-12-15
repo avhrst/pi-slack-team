@@ -12,7 +12,8 @@ type MessageDisposition =
   | { type: "completed"; result: PiTurnResult };
 
 interface MessageHooks {
-  onQueued?: (context: { threadTs: string; waiting: boolean }) => Promise<void>;
+  signal?: AbortSignal;
+  onQueued?: (context: { threadTs: string; waiting: boolean }) => void | Promise<void>;
   preparePrompt?: (context: { managerMention: boolean; afterTs?: string }) => Promise<string | { text: string; contextThroughTs?: string }>;
   onStarted?: () => void;
   onPiEvent?: (event: PiEvent) => void;
@@ -22,7 +23,7 @@ interface MessageHooks {
 
 export interface PiPromptRunner {
   prompt(key: ReturnType<typeof conversationKey>, ownerUserId: string, text: string,
-    onEvent?: (event: PiEvent) => void, allowExistingOwner?: boolean, sourceUserId?: string): Promise<PiTurnResult>;
+    onEvent?: (event: PiEvent) => void, allowExistingOwner?: boolean, sourceUserId?: string, signal?: AbortSignal): Promise<PiTurnResult>;
 }
 
 /** An app can call only its own runner. Roles affect channel routing, not transport. */
@@ -41,6 +42,16 @@ export class ChatService {
     if (!this.claimEvent(message.eventId)) return { type: "duplicate" };
 
     const shared = message.kind !== "direct-message";
+    if (!shared) {
+      // Reserve a new DM before acknowledging it, even if its first turn
+      // waits in the FIFO. A queued cancellation must not leave it starting.
+      const owner = this.registry.getConversation(key)?.ownerUserId;
+      if (owner && owner !== message.userId) return { type: "ignored", reason: "conversation-owner-mismatch" };
+      if (!owner) {
+        this.registry.createConversation(key, message.userId);
+        this.registry.setStatus(key, "idle");
+      }
+    }
     const managerMention = this.config.role === "manager" && shared;
     // Managers never take ownership of worker threads, even after being tagged.
     if (message.kind === "app-mention" && !managerMention) this.registry.engageThread(key);
@@ -48,25 +59,25 @@ export class ChatService {
     const queued = Promise.resolve().then(() => hooks.onQueued?.({ threadTs: key.threadTs, waiting })).catch((error: unknown) => {
       this.logger.warn("slack_queue_ack_failed", { agentId: this.config.agentId, eventId: message.eventId, error });
     });
-    return this.#queue.run(async () => {
+    return this.#queue.run<MessageDisposition>(async () => {
       await queued;
+      hooks.signal?.throwIfAborted();
       const existing = this.registry.getConversation(key);
       if (!shared && existing && existing.ownerUserId !== message.userId) return { type: "ignored", reason: "conversation-owner-mismatch" };
-      try {
-        hooks.onStarted?.();
-        const afterTs = managerMention ? undefined : this.registry.threadState(key).contextTs;
-        const prepared = await hooks.preparePrompt?.({ managerMention, ...(afterTs ? { afterTs } : {}) }) ?? message.text;
-        const result = await this.runner.prompt(key, existing?.ownerUserId ?? message.userId,
-          typeof prepared === "string" ? prepared : prepared.text, hooks.onPiEvent, shared, message.userId);
-        if (!managerMention && typeof prepared !== "string" && prepared.contextThroughTs) {
-          this.registry.advanceThreadContext(key, prepared.contextThroughTs);
-        }
-        await hooks.onCompleted?.(result);
-        return { type: "completed", result };
-      } catch (error) {
-        await hooks.onFailed?.(error);
-        throw error;
+      hooks.onStarted?.();
+      const afterTs = managerMention ? undefined : this.registry.threadState(key).contextTs;
+      const prepared = await hooks.preparePrompt?.({ managerMention, ...(afterTs ? { afterTs } : {}) }) ?? message.text;
+      hooks.signal?.throwIfAborted();
+      const result = await this.runner.prompt(key, existing?.ownerUserId ?? message.userId,
+        typeof prepared === "string" ? prepared : prepared.text, hooks.onPiEvent, shared, message.userId, hooks.signal);
+      if (!managerMention && typeof prepared !== "string" && prepared.contextThroughTs) {
+        this.registry.advanceThreadContext(key, prepared.contextThroughTs);
       }
+      await hooks.onCompleted?.(result);
+      return { type: "completed", result };
+    }, hooks.signal).catch(async (error: unknown) => {
+      await hooks.onFailed?.(error);
+      throw error;
     });
   }
 

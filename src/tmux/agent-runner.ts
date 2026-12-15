@@ -74,7 +74,7 @@ export class TmuxAgentRunner {
   }
 
   async prompt(key: ConversationKey, ownerUserId: string, text: string, onEvent?: (event: PiEvent) => void,
-    allowExistingOwner = false, sourceUserId = ownerUserId): Promise<PiTurnResult> {
+    allowExistingOwner = false, sourceUserId = ownerUserId, turn?: AbortSignal): Promise<PiTurnResult> {
     if (key.teamId !== this.config.slack.teamId || key.appId !== this.config.slack.appId ||
         !this.config.slack.allowedUserIds.includes(sourceUserId)) throw new Error("Slack request is not authorized for this runner");
     const conversation = this.registry.getConversation(key) ?? this.registry.createConversation(key, ownerUserId);
@@ -84,34 +84,45 @@ export class TmuxAgentRunner {
     const request: RunRequest = { id: crypto.randomUUID(), text, origin: { kind: "slack", ...key, userId: sourceUserId },
       createdAt: Date.now(), expiresAt: deadlineAfter(this.config.pi.turnTimeoutMs) };
     try {
-      const result = await this.#run(request, { ...conversation, ownerUserId: sourceUserId }, onEvent);
+      const result = await this.#run(request, { ...conversation, ownerUserId: sourceUserId }, onEvent, turn);
       this.registry.setStatus(key, "idle");
       return { text: result.text, sessionFile: result.sessionFile, sessionId: result.sessionId };
     } catch (error) {
-      this.registry.setStatus(key, "error");
+      this.registry.setStatus(key, turn?.aborted && error === turn.reason ? "idle" : "error");
       throw error;
     }
   }
 
-  async #run(request: RunRequest, conversation: ConversationRecord, onEvent?: (event: PiEvent) => void): Promise<RunResult> {
+  async #run(request: RunRequest, conversation: ConversationRecord, onEvent?: (event: PiEvent) => void, turn?: AbortSignal): Promise<RunResult> {
+    turn?.throwIfAborted();
     if (this.#stop.signal.aborted || this.#active.size) throw new Error("tmux runner is stopping or busy");
     this.#active.add(request.id);
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, this.#stop.signal]);
+    const interruptible = turn ? AbortSignal.any([signal, turn]) : signal;
     const dialogs = new Map<string, { controller: AbortController; promise: Promise<void> }>();
     const prefix = bufferName("events", request.id);
     let lastSequence = 0;
     let accepted = false;
     let completed = false;
+    let cancelDeadline: number | undefined;
     let lastHealth = Date.now();
     try {
       await this.mailbox.put(bufferName("run", request.id), request);
       while (!signal.aborted && !deadlineExpired(request.expiresAt)) {
         if (Date.now() - lastHealth > 3_000) { await this.health(); lastHealth = Date.now(); }
         const names = await this.mailbox.list();
+        if (turn?.aborted && !cancelDeadline && !names.includes(bufferName("done", request.id))) {
+          // Keep the lane until this specific pane confirms cancellation. A
+          // completed result that wins the race must still reach Slack.
+          await this.mailbox.put(bufferName("cancel", request.id), { id: request.id });
+          cancelDeadline = Date.now() + 10_000;
+        }
+        if (cancelDeadline && Date.now() > cancelDeadline) throw new Error("Pi did not confirm cancellation");
         if (!accepted && names.includes(bufferName("accepted", request.id))) {
           accepted = true;
           this.registry.setStatus(conversation, "running");
+          onEvent?.({ type: "agent_start" });
         }
         for (const packet of names.filter(name => name.startsWith(`${prefix}-`)).sort((a, b) => Number(a.slice(prefix.length + 1)) - Number(b.slice(prefix.length + 1)))) {
           const progress = await this.mailbox.readIfPresent(packet) as { events?: Array<{ sequence: number; event: PiEvent }> } | undefined;
@@ -125,7 +136,7 @@ export class TmuxAgentRunner {
           const ui = await this.mailbox.readIfPresent(name) as (PiEvent & { runId?: string; id?: string }) | undefined;
           if (!ui || ui.runId !== request.id || typeof ui.id !== "string" || bufferName("ui", ui.id) !== name) continue;
           const dialog = new AbortController();
-          const dialogSignal = AbortSignal.any([signal, dialog.signal]);
+          const dialogSignal = AbortSignal.any([interruptible, dialog.signal]);
           const promise = this.uiHandler({ conversation, request: ui, signal: dialogSignal }).catch(() => ({ cancelled: true }))
             .then(async response => { if (!dialogSignal.aborted) await this.mailbox.put(bufferName("ui-reply", ui.id!), response); })
             .catch(() => undefined);
@@ -138,12 +149,13 @@ export class TmuxAgentRunner {
             const result = resolveRunResult(raw, request.id, this.config.stateDir);
             if ((result.finalEventSequence ?? 0) <= lastSequence) {
               completed = true;
+              if (!result.ok && result.cancelled && turn?.aborted) throw turn.reason;
               if (!result.ok) throw new Error("Pi did not complete the turn");
               return result;
             }
           }
         }
-        await this.mailbox.wait(signal, 500);
+        await this.mailbox.wait(turn?.aborted ? signal : interruptible, 250);
       }
       throw new Error("Agent request cancelled or timed out; executed actions are not undone.");
     } finally {
@@ -151,7 +163,7 @@ export class TmuxAgentRunner {
       if (!completed) {
         await this.mailbox.put(bufferName("cancel", request.id), { id: request.id }).catch(() => undefined);
         await this.mailbox.remove(bufferName("run", request.id));
-      }
+      } else if (cancelDeadline) await this.mailbox.remove(bufferName("cancel", request.id));
       await Promise.allSettled([...dialogs.values()].map(dialog => dialog.promise));
       try {
         for (const kind of ["accepted", "events", "done"]) await this.mailbox.remove(bufferName(kind, request.id));

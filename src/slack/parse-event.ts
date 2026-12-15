@@ -159,3 +159,23 @@ export function parseAppMentionEvent(
     return text.replaceAll(mention, "").trim();
   });
 }
+
+export function turnCommand(value: string): "stop" | "status" | undefined {
+  const command = value.trim().toLowerCase();
+  if (command === "!стоп" || command === "!stop") return "stop";
+  if (command === "!статус" || command === "!status") return "status";
+}
+
+export function isControlText(value: string): boolean {
+  return Boolean(turnCommand(value.replace(/<@[UW][A-Z0-9]+>/gu, "")));
+}
+
+/** Normalize Slack's native stop event to reuse the ordinary workspace and human policy. */
+export function parseAgentStopEvent(body: unknown, value: unknown): IncomingSlackMessage | undefined {
+  const event = asRecord(value);
+  if (!event || event.type !== "agent_session_stopped" || typeof event.thread_ts !== "string" ||
+      !/^\d+\.\d+$/u.test(event.thread_ts) || typeof event.event_ts !== "string" ||
+      !/^\d+\.\d+$/u.test(event.event_ts)) return;
+  const normalized = { ...event, text: "!stop", ts: event.event_ts };
+  return parseMessageEvent(body, normalized) ?? parseChannelMessageEvent(body, normalized);
+}

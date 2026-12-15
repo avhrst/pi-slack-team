@@ -35,6 +35,11 @@ export class RunEventWindow {
   }
 
   push(event: PiEvent): void {
+    // A snapshot supersedes every unpublished prefix. Never coalesce a public
+    // commentary message or a structural tool event.
+    if (event.type === "answer_preview" || event.type === "preview_reset") {
+      this.#events = this.#events.filter(item => item.event.type !== "answer_preview");
+    }
     if (event.type === "tool_execution_update" && typeof event.toolCallId === "string") {
       this.#events = this.#events.filter((item) =>
         item.event.type !== "tool_execution_update" || item.event.toolCallId !== event.toolCallId);

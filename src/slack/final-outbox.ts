@@ -111,7 +111,7 @@ export class SlackFinalOutbox {
               (value?.code === "slack_webapi_platform_error" && ["not_in_channel", "channel_not_found", "invalid_auth", "missing_scope", "invalid_arguments", "msg_too_long", "thread_not_found", "is_archived"].includes(value.data?.error ?? ""));
             throw error;
           }
-        }, undefined, true, "final");
+        }, undefined, true, "final", row.channel);
         if (!result.ts) throw new Error("Slack did not confirm final message timestamp");
         this.registry.advanceSlackFinal(id, row.part + 1 === parts.length, this.now());
       } catch {

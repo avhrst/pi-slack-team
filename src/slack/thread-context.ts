@@ -1,5 +1,6 @@
 import type { IncomingSlackMessage } from "../routing/chat-key.js";
 import { decodeSlackEntities, neutralizeClosingTags } from "./mrkdwn.js";
+import { isControlText } from "./parse-event.js";
 
 const MAX_THREAD_MESSAGES = 200;
 const MAX_THREAD_CONTEXT_CHARS = 50_000;
@@ -153,7 +154,7 @@ async function fetchThread(
 
     for (const item of page.messages ?? []) {
       const ts = text(item.ts);
-      if (!ts) continue;
+      if (!ts || isControlText(text(item.text))) continue;
       if (ts === threadTs) root = item;
       if (ts === message.ts || Number(ts) > Number(message.ts) ||
           (options.afterTs && Number(ts) <= Number(options.afterTs)) ||

@@ -1,10 +1,10 @@
 const DEFAULT_RETRY_DELAY_MS = 1_000;
 
-export type SlackWrite = "post" | "update" | "startStream" | "appendStream" | "stopStream";
+export type SlackWrite = "post" | "update" | "startStream" | "appendStream" | "stopStream" | "agentStatus" | "assistantStatus";
 export type SlackPriority = "final" | "normal" | "progress";
 const priorityRank = { final: 0, normal: 1, progress: 2 } as const;
 
-type Job = { method: SlackWrite; priority: SlackPriority; signal: AbortSignal; readyAt: number;
+type Job = { method: SlackWrite; lane: string; priority: SlackPriority; signal: AbortSignal; readyAt: number;
   run: () => Promise<boolean>; abort: () => void };
 
 /** Pace writes across the app. A sleeping or throttled progress edit never
@@ -13,14 +13,14 @@ export class SlackDeliveryQueue {
   #pending: Job[] = [];
   #running = false;
   #timer: NodeJS.Timeout | undefined;
-  #nextAt = 0;
+  readonly #nextAt = new Map<string, number>();
   readonly #cooldowns = new Map<SlackWrite, number>();
   readonly #stop = new AbortController();
 
-  constructor(readonly intervalMs = 1_250, readonly now = Date.now) {}
+  constructor(readonly intervalMs = 1_050, readonly now = Date.now) {}
 
   send<T>(method: SlackWrite, operation: () => Promise<T>, signal?: AbortSignal, safePost = false,
-    priority: SlackPriority = "normal"): Promise<T> {
+    priority: SlackPriority = "normal", channel?: string): Promise<T> {
     const combined = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
     return new Promise((resolve, reject) => {
       if (combined.aborted) { reject(combined.reason); return; }
@@ -28,6 +28,9 @@ export class SlackDeliveryQueue {
       const finish = () => combined.removeEventListener("abort", job.abort);
       const job: Job = {
         method, priority, signal: combined, readyAt: 0,
+        // A card edit must not consume the next post slot. Rate-limit
+        // responses still apply to that method across the entire workspace.
+        lane: channel ? `${method === "startStream" ? "post" : method}:${channel}` : "shared",
         abort: () => {
           // An in-flight write still owns its result: aborting it would lose its receipt.
           if (!this.#pending.includes(job)) return;
@@ -60,7 +63,8 @@ export class SlackDeliveryQueue {
     clearTimeout(this.#timer);
     if (this.#stop.signal.aborted || this.#running || !this.#pending.length) return;
     const now = this.now();
-    const readyAt = (job: Job) => Math.max(this.#nextAt, job.readyAt, this.#cooldowns.get(job.method) ?? 0);
+    for (const [key, until] of this.#nextAt) if (until <= now) this.#nextAt.delete(key);
+    const readyAt = (job: Job) => Math.max(this.#nextAt.get(job.lane) ?? 0, job.readyAt, this.#cooldowns.get(job.method) ?? 0);
     let next: Job | undefined;
     let earliest = Infinity;
     for (const job of this.#pending) {
@@ -72,7 +76,7 @@ export class SlackDeliveryQueue {
     const job = next;
     this.#pending = this.#pending.filter(item => item !== job);
     this.#running = true;
-    this.#nextAt = now + this.intervalMs;
+    this.#nextAt.set(job.lane, now + this.intervalMs);
     void job.run().then(retry => {
       if (retry) { this.#pending.push(job); if (job.signal.aborted) job.abort(); }
       this.#running = false;

@@ -12,6 +12,7 @@ Both files are importable Slack app manifests and contain no workspace IDs, app 
 Both roles subscribe to:
 
 ```yaml
+- agent_session_stopped
 - app_home_opened
 - app_mention
 - assistant_thread_started
@@ -21,6 +22,8 @@ Both roles subscribe to:
 ```
 
 The first authorized mention engages a worker in that thread so untagged human replies can continue the conversation. Managers review only when directly tagged; they do not engage the thread. No bot can trigger another bot. For an existing Slack App, update these event subscriptions as well as the runtime; a code update alone cannot enable events Slack does not send.
+
+The native stop button requires `agent_session_stopped`. Typed controls work without changing existing subscriptions.
 
 ## Scopes
 

@@ -8,7 +8,7 @@ Use a Slack app to talk directly to a persistent [Pi](https://pi.dev) process in
 
 Both roles can act on explicit allowlisted Slack requests under their existing account and project permissions. Requests from Slack may not delete database objects or Slack messages. See [security](docs/security.md) for the application-level guard and its limits.
 
-Slack uses a native working indicator and at most one live progress card per request. The card shows safe command previews in code blocks; raw output stays private. Public Pi commentary and finals are sent as original Markdown. Final replies use a durable SQLite outbox and take priority over progress edits, without holding Pi's queue. Long answers are split without dropping text. The existing Pi JSONL remains the session history.
+The bridge immediately signals work in Slack. A single card in the original thread shows the queue, elapsed time, safe command previews and the public text Pi is writing. Type `!status` or `!stop` in that thread to check or interrupt your request. The final message contains the original Markdown. A durable SQLite outbox prioritizes final replies and lets Pi accept the next request while Slack finishes delivery. Long replies are split without losing text.
 
 [Українською](docs/guide.uk.md) · [Setup and migration](docs/guide.en.md) · [Runtime and safety](docs/tmux-team.md) · [Slack app setup](docs/slack-setup.md)
 

@@ -30,18 +30,17 @@ function dialogTimeout(request: Record<string, unknown>): number {
   return Math.min(MAX_DIALOG_TIMEOUT_MS, Math.max(MIN_DIALOG_TIMEOUT_MS, requested - 1_000));
 }
 
-function responseInstruction(_channelId: string, response: string): string {
-  return `Reply in this thread with ${response}. No @mention is needed.`;
+function responseInstruction(response: string): string {
+  return `Напишіть ${response} в цьому треді без повторної згадки агента.`;
 }
 
 function requestText(
   request: Record<string, unknown>,
-  channelId: string,
 ): string | undefined {
   const method = request.method;
   // Pi extensions may echo untrusted content into dialogs; none of it is markup.
   const title = escapeSlackText(
-    typeof request.title === "string" ? request.title.trim() : "Pi confirmation",
+    typeof request.title === "string" ? request.title.trim() : "Підтвердження Pi",
   );
   if (method === "select") {
     const options = Array.isArray(request.options)
@@ -51,7 +50,7 @@ function requestText(
     return [
       `*${title}*`,
       ...options.map((option, index) => `${index + 1}. ${escapeSlackText(option)}`),
-      responseInstruction(channelId, "the option number or `cancel`"),
+      responseInstruction("номер варіанта або `скасувати`"),
     ].join("\n");
   }
   if (method === "confirm") {
@@ -59,7 +58,7 @@ function requestText(
     return [
       `*${title}*`,
       escapeSlackText(message),
-      responseInstruction(channelId, "`yes`, `no`, or `cancel`"),
+      responseInstruction("`так`, `ні` або `скасувати`"),
     ]
       .filter(Boolean)
       .join("\n");
@@ -71,7 +70,7 @@ function requestText(
     return [
       `*${title}*`,
       placeholder ? `_${escapeSlackText(placeholder)}_` : "",
-      responseInstruction(channelId, "the requested value or `cancel`"),
+      responseInstruction("відповідь або `скасувати`"),
     ]
       .filter(Boolean)
       .join("\n");
@@ -86,10 +85,7 @@ export class SlackUiBroker {
     context: PiUiRequestContext,
     post: (text: string) => Promise<void>,
   ): Promise<Record<string, unknown>> {
-    const text = requestText(
-      context.request,
-      context.conversation.channelId,
-    );
+    const text = requestText(context.request);
     if (
       !text ||
       typeof context.request.method !== "string" ||
@@ -150,7 +146,7 @@ export class SlackUiBroker {
     const normalized = answer.toLocaleLowerCase();
     if (CANCEL_WORDS.has(normalized)) {
       this.#resolve(key, pending, { cancelled: true });
-      return { handled: true, acknowledgement: "Interactive request cancelled." };
+      return { handled: true, acknowledgement: "Запит на введення скасовано." };
     }
 
     if (pending.method === "select") {
@@ -163,37 +159,37 @@ export class SlackUiBroker {
       if (!value) {
         return {
           handled: true,
-          acknowledgement: `Invalid choice. Reply with a number from 1 to ${pending.options.length}, or \`cancel\`.`,
+          acknowledgement: `Невідомий варіант. Напишіть число від 1 до ${pending.options.length} або \`скасувати\`.`,
         };
       }
       this.#resolve(key, pending, { value });
       return {
         handled: true,
-        acknowledgement: `Choice accepted: *${escapeSlackText(value)}*`,
+        acknowledgement: `Вибрано *${escapeSlackText(value)}*`,
       };
     }
 
     if (pending.method === "confirm") {
       if (["yes", "y", "так"].includes(normalized)) {
         this.#resolve(key, pending, { confirmed: true });
-        return { handled: true, acknowledgement: "Confirmation accepted." };
+        return { handled: true, acknowledgement: "✅ Підтверджено." };
       }
       if (["no", "n", "ні"].includes(normalized)) {
         this.#resolve(key, pending, { confirmed: false });
-        return { handled: true, acknowledgement: "Confirmation declined." };
+        return { handled: true, acknowledgement: "Дію відхилено." };
       }
       return {
         handled: true,
-        acknowledgement: "Invalid response. Reply `yes`, `no`, or `cancel`.",
+        acknowledgement: "Напишіть `так`, `ні` або `скасувати`.",
       };
     }
 
     if (!answer) {
-      return { handled: true, acknowledgement: "A non-empty response is required." };
+      return { handled: true, acknowledgement: "Напишіть непорожню відповідь." };
     }
     // Slack auto-links typed URLs; Pi asked for the value the human typed.
     this.#resolve(key, pending, { value: unwrapSlackLinks(answer) });
-    return { handled: true, acknowledgement: "Response accepted." };
+    return { handled: true, acknowledgement: "Відповідь отримано." };
   }
 
   cancelAll(): void {

@@ -80,7 +80,7 @@ export async function deliverStreamFinal(
           }
           throw error;
         }
-      }, undefined, intent !== "stop", "final");
+      }, undefined, intent !== "stop", "final", channel);
     } catch {
       const checkpoint = registry.pendingSlackStreamFinal(id);
       const uncertain = checkpoint?.intent === "start" || checkpoint?.intent === "append";

@@ -5,7 +5,7 @@ import { AgentSession, type ExtensionAPI, type ExtensionContext, type ExtensionU
 import { loadConfig } from "../config/load-config.js";
 import { matchAutomaticSelect } from "../pi/ui-policy.js";
 import type { PiEvent } from "../pi/events.js";
-import { visibleEvent } from "../pi/visible-events.js";
+import { PublicTextPreview, visibleEvent } from "../pi/visible-events.js";
 import { EMPTY_TURN_TEXT } from "../pi/turn-text.js";
 import { RunEventWindow } from "./event-window.js";
 import { deadlineAfter, deadlineExpired, earliestDeadline } from "./deadline.js";
@@ -48,6 +48,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     if (childToolsReady() && !tools.includes("subagent")) pi.setActiveTools([...tools, "subagent"]);
   };
   const events = new RunEventWindow(16);
+  const preview = new PublicTextPreview();
   let publication: Promise<void> = Promise.resolve();
   let dirty = false;
   const localQueue: string[] = [];
@@ -58,7 +59,8 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
   });
   const record = (event: PiEvent) => {
     if (!active) return;
-    const safeEvent = visibleEvent(event);
+    const safeEvent = event.type === "message_update" && active.origin.kind === "slack" && !cancelled
+      ? preview.append(event) : visibleEvent(event);
     if (!safeEvent) return;
     events.push(safeEvent);
     dirty = true;
@@ -75,9 +77,9 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     });
     return publication;
   };
-  const finish = async (request: RunRequest, ok: boolean, text: string) => {
+  const finish = async (request: RunRequest, ok: boolean, text: string, stopped = false) => {
     const isActive = active === request;
-    const result: RunResult = { id: request.id, ok, text, ...metadata(),
+    const result: RunResult = { id: request.id, ok, text, ...metadata(), ...(stopped ? { cancelled: true } : {}),
       finalEventSequence: isActive ? events.sequence : 0 };
     // Write receipt before publishing: an interrupted/retried delivery never reruns tools.
     const envelope = saveRunResult(config.stateDir, result);
@@ -91,7 +93,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
 
   const finishActive = async (request: RunRequest, ok: boolean, text: string) => {
     if (active !== request) return;
-    completion ??= finish(request, ok, text).then(() => {
+    completion ??= finish(request, ok, text, cancelled).then(() => {
       clearSlackChildren();
       active = undefined;
       activePrompt = undefined;
@@ -112,7 +114,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     record({ type: "agent_waiting" });
     await mailbox.put(bufferName("ui", id), { ...request, id, runId: run.id, timeout: opts?.timeout });
     try {
-      while (!signal.aborted && !deadlineExpired(deadline) && active === run) {
+      while (!signal.aborted && !cancelled && !deadlineExpired(deadline) && active === run) {
         const names = await mailbox.list(bufferName("ui-reply", id));
         if (names.includes(bufferName("ui-reply", id))) {
           const response = await mailbox.readIfPresent(bufferName("ui-reply", id));
@@ -234,7 +236,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
       const names = await mailbox.list();
       const request = active;
       if (request) {
-        if (names.includes(bufferName("cancel", request.id)) || deadlineExpired(request.expiresAt)) {
+        if (!cancelled && !completion && (names.includes(bufferName("cancel", request.id)) || deadlineExpired(request.expiresAt))) {
           cancelled = true;
           lastError = "Request cancelled or timed out; already executed actions are not undone.";
           context.abort();
@@ -259,7 +261,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
         if (next) await begin(next);
         else if (localQueue.length) pi.sendUserMessage(localQueue.shift()!);
       }
-      await mailbox.wait(controller.signal, active ? 500 : 2_000);
+      await mailbox.wait(controller.signal, active ? 250 : 2_000);
     }
   }
 
@@ -277,7 +279,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
       return;
     }
     if (deadlineExpired(request.expiresAt) || (await mailbox.list(bufferName("cancel", request.id))).includes(bufferName("cancel", request.id))) {
-      await finish(request, false, "Request expired or was cancelled in the queue; no work started.");
+      await finish(request, false, "Request expired or was cancelled in the queue; no work started.", true);
       return;
     }
     fs.writeFileSync(receiptPath, JSON.stringify({ id: request.id, startedAt: Date.now() }), { flag: "wx", mode: 0o600 });
@@ -294,6 +296,7 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
     cancelled = false;
     childLaunches = 0;
     events.reset();
+    preview.reset();
     context.ui.setStatus("tmux-team", `${config.agentId} · ${request.origin.kind} · ${request.id.slice(0, 8)}`);
     await mailbox.put(bufferName("accepted", request.id), { id: request.id, instanceId });
     try { pi.sendUserMessage(activePrompt); }
@@ -340,9 +343,15 @@ export default function tmuxAgent(pi: ExtensionAPI): void {
       return { block: true, reason: "Cross-agent or detached delegation is unavailable in this session." };
     }
   });
+  pi.on("message_start", event => {
+    if (event.message.role === "assistant") preview.reset();
+  });
+  pi.on("message_update", event => { record({ ...event, type: "message_update" }); });
   pi.on("message_end", (event) => {
     if (!active || event.message.role !== "assistant") return;
+    preview.reset();
     const progress = publicProgressEvent(event.message);
+    if (progress || ["error", "aborted"].includes(event.message.stopReason)) record({ type: "preview_reset" });
     if (progress) for (const text of splitSlackMarkdown(progress.text)) record({ type: progress.type, text });
     lastText = event.message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
     if (["error", "aborted"].includes(event.message.stopReason)) {

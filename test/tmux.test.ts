@@ -34,14 +34,23 @@ async function startAgent(role: "worker" | "manager") {
   vi.stubEnv("PI_TMUX_CONFIG", file);
 
   const handlers = new Map<string, (event: never, ctx: ExtensionContext) => unknown>();
-  const ctx = { mode: "tui", ui: { setStatus: vi.fn(), notify: vi.fn() }, isIdle: () => true, hasPendingMessages: () => false,
+  const abort = vi.fn();
+  const ctx = { mode: "tui", abort, ui: { setStatus: vi.fn(), notify: vi.fn() }, isIdle: () => true, hasPendingMessages: () => false,
     sessionManager: { getSessionId: () => role, getSessionFile: () => path.join(dir, "agent.jsonl") } } as unknown as ExtensionContext;
   const emit = async (name: string, event: unknown = {}) => handlers.get(name)?.(event as never, ctx);
   const toolResult: unknown[] = [];
   const registered = vi.fn();
   const running: Promise<void>[] = [];
+  abort.mockImplementation(() => { running.push(Promise.resolve(emit("agent_settled")).then(() => undefined)); });
   const send = vi.fn((text: string) => {
     running.push((async () => {
+      if (text.endsWith("stop this run")) {
+        await emit("message_start", { message: { role: "assistant" } });
+        for (const [type, delta] of [["thinking_delta", "PRIVATE"], ["text_delta", "Перший "], ["text_delta", "текст"]]) {
+          await emit("message_update", { message: { role: "assistant" }, assistantMessageEvent: { type, delta } });
+        }
+        return;
+      }
       for (const [toolName, input] of [
         ["jira_create_issue", { summary: "Test fixture" }],
         ["bash", { command: "psql -c 'DROP TABLE fixture'" }],
@@ -62,10 +71,25 @@ async function startAgent(role: "worker" | "manager") {
   cleanup.push(() => registry.close());
   const runner = new TmuxAgentRunner(config, file, registry, createLogger(() => undefined));
   await runner.start();
-  return { config, runner, send, toolResult, registered };
+  return { config, runner, send, toolResult, registered, abort, mailbox };
 }
 
 describe.skipIf(!available)("direct Slack bridge over real private tmux sockets", () => {
+  it("streams only public text, confirms the exact cancellation, and accepts a new turn", async () => {
+    const { runner, abort, mailbox } = await startAgent("worker");
+    const key = { teamId: "TTEST", appId: "AWORKER", channelId: "CWORK", threadTs: "1.0" };
+    const stop = new AbortController();
+    const progress = vi.fn((event: Record<string, unknown>) => {
+      if (event.type === "answer_preview" && event.text === "Перший текст") stop.abort();
+    });
+    const result = await runner.prompt(key, "UALICE", "stop this run", progress, false, "UALICE", stop.signal).catch(e => e);
+    expect(stop.signal.aborted).toBe(true);
+    expect(result).toBe(stop.signal.reason);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(JSON.stringify(progress.mock.calls)).not.toContain("PRIVATE");
+    expect(await mailbox.list("pst-cancel-")).toEqual([]);
+    await expect(runner.prompt(key, "UALICE", "next")).resolves.toMatchObject({ text: "answer from worker: next" });
+  }, 12_000);
   it("binds each app to its own persistent process and rejects cross-app posting", async () => {
     const worker = await startAgent("worker");
     const manager = await startAgent("manager");
